@@ -119,7 +119,11 @@ inline int runTurn(RpcClient &client, QString sessionId, const QString &method,
             }
             if (name == "changed") { queueMessageRefresh(); return; }
             if (!eventSession.isEmpty() && eventSession != sessionId) return;
-            if (name == "assistantDelta") {
+            if (name == "turnStarted" && !data.value("routeName").toString().isEmpty()) {
+                out << "\n工作流 · " << data.value("routeName").toString()
+                    << " · " << data.value("routeReason").toString() << "\n";
+                out.flush();
+            } else if (name == "assistantDelta") {
                 const QString text = data.value("text").toString();
                 if (text.isEmpty()) return;
                 if (streamedAssistant.isEmpty()) out << "\n助手> ";
@@ -137,6 +141,13 @@ inline int runTurn(RpcClient &client, QString sessionId, const QString &method,
                     for (const QJsonValue &option : data.value("options").toArray())
                         out << "  - " << option.toString() << "\n";
                     out << "回答> ";
+                } else if (pendingName == "external_source") {
+                    out << "\n[需要批准外部调用] " << data.value("title").toString()
+                        << "\n请求目标：" << data.value("target").toString()
+                        << "\n执行智能体：" << data.value("agentName").toString()
+                        << "\n原因：" << data.value("riskReason").toString()
+                        << "\n请求参数：\n" << data.value("command").toString().trimmed()
+                        << "\n仅授权本次调用。输入 yes 批准一次，输入 no 拒绝：";
                 } else if (pendingName == "model_budget") {
                     out << "\n[模型调用检查点] 本轮已调用 " << data.value("modelCallsUsed").toInt()
                         << " / " << data.value("modelCallBudget").toInt()
@@ -229,7 +240,7 @@ inline int runTurn(RpcClient &client, QString sessionId, const QString &method,
                 return;
             }
             if (trimmed == "/help") {
-                out << "\n运行中输入文字可追加指示；等待确认时用 /steer <内容> 补充。审批时 yes 批准一次、all 批准本次回答同程序、session 为本会话同程序授权、unrestricted 为本会话一般操作免审批；关键文件破坏性操作仍须三次确认。/approval on|off|all 可切换会话授权；/stop 中断；/exit 退出会话。\n";
+                out << "\n运行中输入文字可追加指示；等待确认时用 /steer <内容> 补充。审批时 yes 批准一次、all 批准本次回答同程序、session 为本会话同程序授权、unrestricted 为本会话一般操作免审批；外部工具审批仅支持 yes 或 no，关键文件破坏性操作仍须三次确认。/approval on|off|all 可切换会话授权；/stop 中断；/exit 退出会话。\n";
                 out.flush(); continue;
             }
             if (trimmed.startsWith("/approval ")) {
@@ -258,6 +269,14 @@ inline int runTurn(RpcClient &client, QString sessionId, const QString &method,
                 QJsonObject reply;
                 if (pendingName == "ask_user")
                     reply = client.call("answerQuestion", {{"answer", line}, {"turnId", turnId}});
+                else if (pendingName == "external_source") {
+                    const bool accepted = trimmed.compare("yes", Qt::CaseInsensitive) == 0;
+                    if (!accepted && trimmed.compare("no", Qt::CaseInsensitive) != 0) {
+                        out << "此项只能单次授权。输入 yes 批准一次，输入 no 拒绝：";
+                        out.flush(); continue;
+                    }
+                    reply = client.call("approve", {{"accepted", accepted}, {"turnId", turnId}});
+                }
                 else if (pendingName == "model_budget") {
                     if (trimmed.compare("stop", Qt::CaseInsensitive) == 0) {
                         reply = client.call("interrupt", {{"turnId", turnId}});

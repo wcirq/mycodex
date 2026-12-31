@@ -19,8 +19,6 @@
 | `renameProject` | `{projectId,name}` | `true` | 修改显示名并立即保存。 |
 | `updateProject` | `{projectId,name?,path?}` | `true` | 至少传一项；路径解析为真实目录且不能与其他项目重复。当前项目运行任务时不能改路径。 |
 | `deleteProject` | `{projectId}` | `true` | 删除项目下的会话、定时任务及其数据库历史；**不删除磁盘项目目录**。运行中的项目不能删除。 |
-| `getWorkflow` | `{projectId}` | 工作流 JSON 定义 | 不存在自定义定义时返回默认 `开始 → 编程助手 → 完成`，修订号为 0。 |
-| `saveWorkflow` | `{projectId,definition,expectedRevision}` | 新工作流定义 | 校验定义与修订号后保存；修订号不匹配时拒绝覆盖。只影响该项目未来回合。 |
 | `sessions` / `session` | `{projectId}` / `{id}` | 会话列表 / 会话 | 会话包含 `id,projectId,title,providerId,createdAt`。 |
 | `addSession` | `{projectId,title?,providerId?}` | 新会话 ID | 不指定模型时使用当前首个连接。 |
 | `renameSession` | `{sessionId,title}` | `true` | 修改标题并立即保存。 |
@@ -28,6 +26,35 @@
 | `branchSession` | `{sessionId,title?,throughMessageId?}` | 新会话 ID | 默认从源会话末尾分支；可指定属于该会话的用户或助手消息 ID，复制到该消息为止。新会话保留项目和模型连接。 |
 
 分支只复制可继续对话的用户消息与没有工具调用的非空助手文字，省略工具调用中间消息、工具响应、通知及任务事件；复制的消息清除元数据。含工具调用的助手消息不能作为分支点。这样新会话可独立继续，不会把无配对的工具调用发给模型。原会话和新会话的后续消息互不影响。项目或会话删除均在 SQLite 事务中完成，并处理定时任务来源与运行记录引用。
+
+## 工作流与能力
+
+| RPC | 参数 | 行为 |
+| --- | --- | --- |
+| `getGlobalWorkflow` | `{}` | 所有项目共享的工作流，未保存时返回默认定义。 |
+| `getDefaultWorkflow` | `{}` 或 `{"preset":"specialists"}` | 返回初始工作流或按当前能力生成的分工模板，不改动已保存的定义。 |
+| `getWorkflow` | `{projectId}` | 当前项目生效的定义，优先使用已保存的全局工作流，其次为旧项目配置，再次为默认定义。 |
+| `previewWorkflow` | `{prompt?,trigger?,projectId?,definition?,inspectRouteId?}` | 优先使用草稿 `definition`，否则按项目或全局配置解析。仅读取配置，不创建回合，不调用模型或工具。 |
+| `saveGlobalWorkflow` | `{definition,expectedRevision}` | 校验引用及版本，返回新定义。影响所有项目后续回合。 |
+| `saveWorkflow` | `{projectId,definition,expectedRevision}` | 旧版项目接口，仅写项目配置，不能覆盖已保存的全局工作流。 |
+| `getCapabilityConfig` | `{}` | 返回 `revision`、`sources` 和 `builtinTools`。 |
+| `saveCapabilityConfig` | `{config,expectedRevision}` | 按独立版本保存完整能力配置，删除前需解除工作流中的显式引用。 |
+
+`providers`、`saveProvider`、`setProviderEnabled`、`deleteProvider` 管理模型连接。`getExecutionFlow`、`getGeneralFlowRules`、`saveGeneralFlowRules` 保留给兼容客户端。编辑器通过 `saveGlobalWorkflow` 一次保存工作流和阶段规则。如果提交了 `definition.rules`，必须同时传回原 `definition.ruleRevision`。版本冲突时重新读取并合并修改。
+
+### 定义与预览
+
+- `nodes` 和 `edges` 规定从开始到结束的 1–8 位智能体顺序。`routes` 按数组顺序匹配首个启用且满足 `trigger`、`keywords` 的分支。触发条件可取 `any`、`chat`、`schedule`。关键词按子串匹配，忽略大小写，任一命中即可，空数组只检查触发方式。没有匹配时使用 `fallback`。
+- 分支省略 `agentIds` 时使用全部启用的智能体，指定时按工作流顺序筛选。每个启用分支和兜底分支都须有可用智能体。分支与智能体的 `capabilityIds` 和已启用能力取交集。省略为继承，空数组为不授予工具。智能体 `tools=false` 关闭工具。外部能力按 `source_<id>` 引用，内置工具按工具名引用。
+- 预览时 `trigger` 使用 `chat` 或 `schedule`，默认 `chat`。正常匹配必须提供非空 `prompt`。传入 `inspectRouteId` 可直接查看指定分支或 `fallback`，返回 `inspecting=true`，此时不检查示例是否命中。
+
+示例请求参数
+
+```json
+{"prompt":"帮我搜下 PEARL 虚拟币的信息","trigger":"chat"}
+```
+
+`previewWorkflow` 返回 `routeId,routeName,reason,trigger,revision,ruleRevision,capabilityRevision,agents`。默认示例命中 `knowledge`。每个智能体包含 `id,name,providerId,capabilityIds,sourceNames,mayRequireApproval`。`providerId` 为空表示沿用当前模型。`sourceNames` 将外部工具标识映射到显示名称。`mayRequireApproval` 说明是否存在可能需要审批的工具，实际审批取决于具体调用。返回的能力仅代表允许调用的范围。
 
 ## 会话与流
 
@@ -45,7 +72,17 @@
 
 `turns({sessionId})` 返回轮次摘要。`events({sessionId,turnId?,afterId?,limit?})` 返回持久化事件，记录为 `{id,turnId,sessionId,type,data,createdAt}`；历史事件类型使用 `turn.started`、`turn.approvalModeChanged`、`item.started`、`item.delta`、`item.completed`、`turn.completed` 等名称。客户端按 `itemId` 合并增量和最终项；最终项优先。
 
-工作流定义为 `revision`、`nodes`、`edges`；首版校验为 1–8 个智能体的单条顺序路径。回合事件中的 `workflow.snapshot` 固定当时定义，`agent.started`、`agent.completed` / `agent.failed` 及事项的 `agentId` 用于绘制实际执行路径。节点事件包含节点 ID、名称、模型、先后位置；结束事件包含耗时、用量和结果。`initialize` 的 `capabilities` 含 `workflowV1`。节点可见详情限实际记录的调用和工具事件。
+工作流的持久化事件按单轮查询。客户端按当轮快照呈现配置，按事件确认实际执行，避免把尚未执行的步骤标成已完成。
+
+| 事件 | 记录内容 |
+| --- | --- |
+| `turn.started` | `routeId,routeName,routeReason`、用户输入、模型等。 |
+| `workflow.snapshot` | `definition` 为本轮选出的路径，附 `revision`。 |
+| `execution_flow.snapshot` / `capability.snapshot` | 前者的 `definition.agentWorkflow` 存完整工作流，后者的 `config` 存本轮能力配置。 |
+| `workflow.route` | 与预览一致的匹配结果，包括命中原因和每位智能体当时可用的能力。 |
+| `execution_flow.node` / `agent.started` / `agent.completed` / `agent.failed` | 阶段和智能体实际运行状态，工具事项以 `agentId` 关联。 |
+| `workflow.handoff` | 智能体交接的 `from,to,step`。 |
+| `turn.completed` | 本轮终态。 |
 
 智能体内部图从同一轮持久事件还原：`item.started` / `item.completed` 的 `type=assistant` 对应一次实际模型请求，开始项记录模型连接、模型名和步数，完成项记录状态、耗时及服务端返回的 token 用量；`type=tool` / `question` 对应工具执行或提问。`gate.requested` / `gate.resolved` 以相同 `itemId` 关联写入、命令的审批或用户提问，记录等待、批准、拒绝、回答及中断状态，不存储隐藏推理或 API 密钥。旧历史缺少这些新字段时，只按已有事项事件展示。
 
@@ -69,7 +106,7 @@
 - `interrupt({turnId?})`：取消当前轮次；旧方法 `cancel` 仍可用。
 - `pending`：读取待审批动作或 `ask_user` 问题。`approval` 事件也会推送同一信息。
 - `approve({accepted,turnId?})`：批准或拒绝一次待执行操作。
-- `approveTurn({turnId})`：批准当前操作，并在本次回答对应的轮次内自动批准后续普通操作；轮次结束或中断即失效。若当前是明确的高风险命令，附加授权仅覆盖**同一工具、解释器、完整命令及项目根目录**的重复请求，其他目标仍需确认。
+- `approveTurn({turnId})` 批准当前操作，在本轮自动批准后续普通操作。对可按程序授权的高风险命令，按可执行程序名匹配，忽略参数变化。轮次结束或中断即失效。
 - `approveSession({turnId})`：批准当前操作，并为所属会话开启自动批准普通操作。若当前是明确的高风险命令，附加的会话授权按可执行程序名匹配，忽略参数变化。后续轮次沿用，直至关闭或删除该会话；新建或分支的会话默认关闭。
 - `sessionAutoApprove({sessionId})` / `setSessionAutoApprove({sessionId,enabled})`：查询、开启或关闭当前会话的普通操作自动批准。状态保存在本机 SQLite；关闭时也清除该会话为相同高风险命令保存的授权。界面应始终提供可见的关闭入口。另一任务的写入冲突与 `ask_user` 不能通过这些接口自动放行。
 - `answerQuestion({answer,turnId?})`：答复 `ask_user`。可选的 `turnId` 用于防止对旧轮次误操作。

@@ -1,6 +1,8 @@
 #include "../apps/desktop/backend_client.hpp"
 #include "../apps/desktop/mainwindow.hpp"
 #include "../apps/desktop/workflow_editor.hpp"
+#include "../apps/desktop/workflow_designer.hpp"
+#include <QMessageBox>
 #include "../apps/desktop/theme.hpp"
 
 #include <QApplication>
@@ -357,44 +359,7 @@ int main(int argc, char **argv) {
     auto *textOnlyAttachment = window.findChild<QPushButton *>("attachButton");
     check(textOnlyScreenshot && !textOnlyScreenshot->isEnabled() && textOnlyAttachment && textOnlyAttachment->isEnabled(),
           "text-only model disables screenshot while allowing text file attachments");
-    auto *generalFlowButton = window.findChild<QPushButton *>("generalFlowButton");
-    check(generalFlowButton, "product-wide workflow entry exists");
-    const QJsonObject executionFlow = backend.call("getExecutionFlow").value("result").toObject();
-    check(executionFlow.value("schemaVersion").toInt() == 1
-              && executionFlow.value("nodes").toArray().size() >= 11
-              && executionFlow.value("edges").toArray().size() >= 15,
-          "desktop graph is supplied by backend execution-flow definition");
-    generalFlowButton->click();
-    app.processEvents();
-    auto *generalFlow = window.findChild<QDialog *>("generalFlowDialog");
-    auto *generalCanvas = generalFlow ? generalFlow->findChild<QGraphicsView *>("generalFlowCanvas") : nullptr;
-    check(generalFlow && generalFlow->isVisible() && generalCanvas
-              && generalCanvas->scene()->items().size() >= 11,
-          "product-wide workflow shows branches and loop nodes without a project selection");
-    for (QGraphicsItem *item : generalCanvas->scene()->items())
-        if (item->data(0).toString() == "judge") { item->setSelected(true); break; }
-    app.processEvents();
-    auto *generalRule = generalFlow->findChild<QPlainTextEdit *>("generalFlowRuleEdit");
-    auto *saveGeneralRule = generalFlow->findChild<QPushButton *>("saveGeneralFlowRuleButton");
-    check(generalRule && generalRule->isEnabled() && saveGeneralRule,
-          "general workflow node rule is editable");
-    generalRule->setPlainText(QStringLiteral("测试通用结束条件：根据实际结果决定是否继续"));
-    saveGeneralRule->click(); app.processEvents();
-    check(backend.call("getGeneralFlowRules").value("result").toObject().value("rules")
-                  .toObject().value("judge").toString().contains(QStringLiteral("测试通用结束条件")),
-          "general workflow node rule is persisted globally");
-    auto *configureCapabilities = generalFlow->findChild<QPushButton *>("configureCapabilitiesButton");
-    check(configureCapabilities, "global workflow exposes source configuration");
-    bool sawCapabilityDialog = false;
-    QTimer::singleShot(0, &window, [&]() {
-        auto *dialog = generalFlow->findChild<QDialog *>("capabilityDialog");
-        sawCapabilityDialog = dialog && dialog->findChild<QTableWidget *>("capabilityTable")
-            && dialog->findChild<QPushButton *>("saveCapabilityButton");
-        if (dialog) dialog->close();
-    });
-    configureCapabilities->click();
-    check(sawCapabilityDialog, "source editor opens from global workflow");
-    generalFlow->close();
+    check(!window.findChild<QPushButton *>("generalFlowButton"), "one workflow entry in desktop");
     auto *resourceCenter = window.findChild<QPushButton *>("resourceCenterButton");
     check(resourceCenter && resourceCenter->isVisible(), "resource center has a prominent desktop entry");
     resourceCenter->click(); app.processEvents();
@@ -436,35 +401,57 @@ int main(int argc, char **argv) {
     app.processEvents();
     mark("editor opened");
 
-    auto *traceEditor = dynamic_cast<WorkflowEditor *>(window.findChild<QDialog *>("workflowEditor"));
-    check(traceEditor && traceEditor->isVisible(), "conversation flow viewer opened");
-    check(!traceEditor->findChild<QPushButton *>("saveWorkflowButton")->isVisible(),
-          "conversation flow cannot save workflow changes");
-    traceEditor->close(); app.processEvents();
-    auto *editor = new WorkflowEditor(backend, {}, {}, {}, &window);
-    editor->show(); app.processEvents();
+    auto *editor = dynamic_cast<WorkflowDesigner *>(window.findChild<QDialog *>("workflowDesigner"));
+    check(editor && editor->isVisible(), "header opens live workflow designer");
     auto *canvas = editor->findChild<QGraphicsView *>("workflowCanvas");
     auto *add = editor->findChild<QPushButton *>("addWorkflowAgentButton");
     auto *save = editor->findChild<QPushButton *>("saveWorkflowButton");
-    check(canvas && add && save, "workflow editing controls available");
-    check(nodeCount(canvas) == 3, "default start-agent-end canvas");
+    auto *summary = editor->findChild<QLabel *>("workflowSummary");
+    check(canvas && add && save && summary, "workflow editing controls available");
+    check(flowCards(canvas, "route").size() == 4 && flowCardById(canvas, "judge")
+          && flowCardById(canvas, "model") && flowCardById(canvas, "approval")
+          && flowCards(canvas, "agent").size() == 1, "branches, agents and loop on one canvas");
+    auto *configureCapabilities = editor->findChild<QPushButton *>("configureCapabilitiesButton");
+    check(configureCapabilities, "workflow exposes source configuration");
+    bool sawCapabilityDialog = false;
+    QTimer::singleShot(0, &window, [&]() {
+        auto *dialog = editor->findChild<QDialog *>("capabilityDialog");
+        sawCapabilityDialog = dialog && dialog->findChild<QTableWidget *>("capabilityTable")
+            && dialog->findChild<QPushButton *>("saveCapabilityButton");
+        if (dialog) dialog->close();
+    });
+    configureCapabilities->click();
+    check(sawCapabilityDialog, "source editor opens from workflow");
     ThemeManager::instance().setMode(ThemeMode::Light);
     app.processEvents();
-    const QColor lightCard = cardFillSample(canvas, orderedCards(canvas).at(1));
+    const QColor lightCard = cardFillSample(canvas, flowCardById(canvas,"route:knowledge"));
     ThemeManager::instance().setMode(ThemeMode::Dark);
     app.processEvents();
-    const QColor darkCard = cardFillSample(canvas, orderedCards(canvas).at(1));
+    const QColor darkCard = cardFillSample(canvas, flowCardById(canvas,"route:knowledge"));
     check(lightCard.lightness() > darkCard.lightness() + 60,
           "workflow cards change to a readable light palette and back to dark");
-
+    editor->previewInput(QStringLiteral("帮我搜下 PEARL 虚拟币的信息"));
+    app.processEvents();
+    check(summary->text().contains("知识检索") && summary->text().contains("搜下") && !save->isEnabled(),
+          "preview matches user request without modifying workflow");
+    const auto designShot = qEnvironmentVariable("WORKBENCH_DESIGN_SCREENSHOT");
+    if (!designShot.isEmpty()) check(editor->grab().save(designShot), "save workflow designer screenshot");
+    canvas->scene()->clearSelection();
+    flowCardById(canvas,"judge")->setSelected(true);
+    check(waitUntil([&]{return editor->findChild<QPlainTextEdit *>("workflowRule") != nullptr;}),
+          "judge rule can be edited from the same canvas");
+    editor->findChild<QPlainTextEdit *>("workflowRule")->setPlainText(
+        QStringLiteral("测试通用结束条件：根据实际结果决定是否继续"));
     add->click();
     app.processEvents();
     mark("agent added");
-    check(nodeCount(canvas) == 4 && save->isEnabled(), "adding agent updates editable graph");
+    check(flowCards(canvas,"agent").size() == 2 && save->isEnabled(), "adding agent updates editable graph");
     save->click();
     app.processEvents();
     mark("saved");
-
+    check(backend.call("getGeneralFlowRules").value("result").toObject().value("rules")
+                  .toObject().value("judge").toString().contains(QStringLiteral("测试通用结束条件")),
+          "workflow rule saved with agents and branches");
     const QJsonObject readBack = backend.call("getGlobalWorkflow");
     check(readBack.value("ok").toBool(), "read saved workflow through RPC");
     const QJsonObject definition = readBack.value("result").toObject();
@@ -530,8 +517,13 @@ int main(int argc, char **argv) {
               && agentsWithCompletedItems.contains(secondAgentId) && firstAgentTool,
           "stored trace records both executed agents, a real tool, and workflow snapshot");
 
-    open->click();
-    app.processEvents();
+    const auto openHistory = [&](const QString &id) {
+        auto *chat = window.findChild<QTextBrowser *>("chatView");
+        check(chat, "chat transcript exists");
+        chat->anchorClicked(QUrl("workbench://flow/" + id));
+        app.processEvents();
+    };
+    openHistory(turnId);
     const auto dialogs = window.findChildren<QDialog *>("workflowEditor");
     check(!dialogs.isEmpty(), "history editor exists");
     auto *historyEditor = dynamic_cast<WorkflowEditor *>(dialogs.last());
@@ -545,8 +537,8 @@ int main(int argc, char **argv) {
     runSelector->setCurrentIndex(runSelector->findData(turnId));
     app.processEvents();
     check(nodeCount(historyCanvas) == 4
-              && !historyEditor->findChild<QPushButton *>("addWorkflowAgentButton")->isVisible()
-              && !historyEditor->findChild<QPushButton *>("saveWorkflowButton")->isVisible(),
+              && !historyEditor->findChild<QPushButton *>("addWorkflowAgentButton")
+              && !historyEditor->findChild<QPushButton *>("saveWorkflowButton"),
           "historical turn renders a read-only graph");
 
     QPlainTextEdit *detail = traceDetail(historyEditor);
@@ -751,8 +743,7 @@ int main(int argc, char **argv) {
           "rejected command did not run and agents continued");
     mark("command review inspected");
 
-    open->click();
-    app.processEvents();
+    openHistory(commandTurnId);
     const auto approvalDialogs = window.findChildren<QDialog *>("workflowEditor");
     check(!approvalDialogs.isEmpty(), "approval trace editor exists");
     auto *approvalEditor = dynamic_cast<WorkflowEditor *>(approvalDialogs.last());
@@ -796,8 +787,7 @@ int main(int argc, char **argv) {
     mark("approval inner flow inspected");
 
     convertToLegacyTrace(temp.path() + "/data/workbench.sqlite", turnId);
-    open->click();
-    app.processEvents();
+    openHistory(turnId);
     const auto legacyDialogs = window.findChildren<QDialog *>("workflowEditor");
     check(!legacyDialogs.isEmpty(), "legacy history editor exists");
     auto *legacyEditor = dynamic_cast<WorkflowEditor *>(legacyDialogs.last());
@@ -839,38 +829,42 @@ int main(int argc, char **argv) {
     app.processEvents();
     mark("legacy history inspected");
 
-    auto *templateEditor = new WorkflowEditor(backend, {}, {}, {}, &window);
+    auto *templateEditor = new WorkflowDesigner(backend, &window);
     templateEditor->show(); app.processEvents();
-    check(templateEditor->isVisible(), "global workflow editor opened");
-    auto *globalTabs = templateEditor->findChild<QTabWidget *>("globalWorkflowTabs");
-    auto *globalMap = templateEditor->findChild<QGraphicsView *>("generalFlowCanvas");
-    check(globalTabs && globalTabs->currentIndex() == 0 && globalMap
-              && globalMap->scene()->items().size() >= 11,
-          "global editor opens on complete execution map rather than only three chain nodes");
-    auto *chainEntry = templateEditor->findChild<QPushButton *>("editGeneralAgentWorkflowButton");
-    check(chainEntry && chainEntry->isVisible(), "execution map links to agent chain configuration");
-    chainEntry->click(); app.processEvents();
-    check(globalTabs->currentIndex() == 1, "agent chain configuration opens in the same editor");
     auto *templateCanvas = templateEditor->findChild<QGraphicsView *>("workflowCanvas");
     auto *templateButton = templateEditor->findChild<QPushButton *>("threeAgentTemplateButton");
     auto *templateSave = templateEditor->findChild<QPushButton *>("saveWorkflowButton");
     check(templateCanvas && templateButton && templateButton->isVisible() && templateSave,
-          "three-agent template is available in editable project mode");
+          "template action available on unified workflow");
+    const auto confirmTemplate = [] {
+        auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(confirm, "template replacement requires confirmation");
+        confirm->button(QMessageBox::Yes)->click();
+    };
+    auto *specialists=templateEditor->findChild<QPushButton *>("specialistTemplateButton");
+    check(specialists,"specialist preset available");
+    QTimer::singleShot(0,templateEditor,confirmTemplate);
+    specialists->click();
+    templateEditor->previewInput("帮我搜下 PEARL 虚拟币的信息");
+    app.processEvents();
+    const auto *tools=templateEditor->findChild<QLabel *>("effectiveTools");
+    check(flowCards(templateCanvas,"agent").size()==1 && flowCardById(templateCanvas,"agent:researcher")
+              && tools && tools->text().contains("联网搜索") && !tools->text().contains("运行命令")
+              && !tools->text().contains("写入文件"),"research specialist uses search without write or shell");
+    if (!designShot.isEmpty()) check(templateEditor->grab().save(designShot),"save specialist workflow preview");
+    templateEditor->previewInput("每天备份文件",true);
+    check(flowCardById(templateCanvas,"agent:operator"),"scheduled backup reaches operator");
+    templateEditor->previewInput("重构代码");
+    check(flowCardById(templateCanvas,"agent:developer"),"code request reaches developer");
+    templateEditor->previewInput("你好");
+    check(flowCardById(templateCanvas,"agent:general"),"fallback reaches generalist");
+    QTimer::singleShot(0,templateEditor,confirmTemplate);
     templateButton->click();
     app.processEvents();
-    check(nodeCount(templateCanvas) == 5 && templateSave->isEnabled(),
-          "three-agent template creates start, plan, implement, verify, end draft");
-    auto *preview = templateEditor->findChild<QPushButton *>("openAgentFlowButton");
-    check(preview && preview->isVisible(), "selected template agent offers internal flow preview");
-    preview->click();
-    app.processEvents();
-    check(flowKinds(templateCanvas).contains("model") && flowKinds(templateCanvas).contains("tool")
-              && flowKinds(templateCanvas).contains("gate") && flowKinds(templateCanvas).contains("result"),
-          "template agent shows clearly labeled future execution structure");
-    auto *templateBack = templateEditor->findChild<QPushButton *>("backToWorkflowButton");
-    check(templateBack && templateBack->isVisible(), "template inner flow has back navigation");
-    templateBack->click();
-    app.processEvents();
+    check(flowCards(templateCanvas,"agent").size() == 3 && templateSave->isEnabled()
+              && flowCardById(templateCanvas,"model") && flowCardById(templateCanvas,"tool")
+              && flowCardById(templateCanvas,"approval") && flowCardById(templateCanvas,"finish"),
+          "template displays the selected agent loop and its branches on the same canvas");
     templateSave->click();
     app.processEvents();
     const QJsonObject templateReadBack = backend.call("getGlobalWorkflow").value("result").toObject();

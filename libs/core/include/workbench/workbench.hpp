@@ -42,6 +42,9 @@ public:
     QJsonObject workflow(const QString &projectId) const;
     QJsonObject saveWorkflow(const QString &projectId, const QJsonObject &definition, int expectedRevision);
     QJsonObject globalWorkflow() const;
+    QJsonObject previewWorkflow(const QString &prompt, const QString &trigger = QStringLiteral("chat"),
+                                const QString &projectId = {}, const QJsonObject &draft = {},
+                                const QString &inspectRouteId = {}) const;
     QJsonObject executionFlow(const QString &projectId = {}) const;
     QJsonObject saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision);
     QJsonObject generalFlowRules() const;
@@ -111,6 +114,7 @@ public:
     bool autoApproveTurn() const { return busy_ && autoApproveTurn_; }
     QString activeSessionId() const { return activeSessionId_; }
     QString activeTurnId() const { return activeTurnId_; }
+    QJsonObject activeRoute() const { return activeRoute_; }
     Provider activeProvider() const { return activeProvider_; }
     QString activeWorkspaceRoot() const { return busy_ ? activeProjectPath_ : QString(); }
     QString activeAgentName() const {
@@ -154,6 +158,7 @@ private:
     void recordGate(const QString &phase, const Pending &proposal, const QString &status,
                     const QString &scope);
     bool activateAgent(int index);
+    QString promptForAgent(int index) const;
     void completeActiveAgent(const QString &status, const QString &output = {}, const QString &reason = {});
     void finish(bool success, const QString &reason, const QString &status = {});
     void releaseFileReservation();
@@ -173,6 +178,7 @@ private:
     QNetworkReply *reply_ = nullptr;
     QNetworkReply *sourceReply_ = nullptr;
     QProcess *sourceProcess_ = nullptr;
+    ToolCall activeSourceCall_;
     QNetworkReply *probeReply_ = nullptr;
     std::unique_ptr<ModelStream> stream_;
     QString dataDirectory_;
@@ -186,6 +192,7 @@ private:
     QString activeSystemPrompt_;
     Provider activeProvider_;
     QJsonObject activeWorkflow_;
+    QJsonObject activeRoute_;
     QJsonObject activeCapabilityConfig_;
     QJsonArray activeExtraTools_;
     QVector<QJsonObject> activeAgents_;

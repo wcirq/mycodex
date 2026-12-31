@@ -17,6 +17,38 @@
 #endif
 
 namespace tui {
+namespace {
+// Long parameter values and tool lists must remain accessible by scrolling.
+QStringList wrapLines(const QString &text, int width) {
+    QStringList lines;
+    QString line;
+    int used = 0;
+    for (const QChar ch : text) {
+        if (ch == '\n') {
+            lines << line;
+            line.clear();
+            used = 0;
+            continue;
+        }
+        const int span = ch.isHighSurrogate() ? 4 : ch.isLowSurrogate() ? 0 : ch.unicode() >= 0x1100 ? 2 : 1;
+        if (used + span > width) {
+            lines << line;
+            line.clear();
+            used = 0;
+        }
+        line += ch.category() == QChar::Other_Control ? QChar(' ') : ch;
+        used += span;
+    }
+    if (!line.isEmpty()) lines << line;
+    return lines;
+}
+
+QString joinedStrings(const QJsonArray &array) {
+    QStringList items;
+    for (const auto &item : array) items << item.toString();
+    return items.join(QStringLiteral("、"));
+}
+} // namespace
 
 Fullscreen::Fullscreen(RpcClient &client) : client_(client) {
     connect(&client_, &RpcClient::eventReceived, this, [this](const QString &name, const QJsonObject &data) {
@@ -25,6 +57,8 @@ Fullscreen::Fullscreen(RpcClient &client) : client_(client) {
         if (!eventSession.isEmpty() && eventSession != sessionId_) return;
         if (name == "turnStarted") {
             turnId_ = data.value("turnId").toString(); active_ = true; live_.clear();
+            if (!data.value("routeName").toString().isEmpty())
+                status_ = QStringLiteral("工作流 · %1 · %2").arg(data.value("routeName").toString(), data.value("routeReason").toString());
         } else if (name == "assistantDelta") {
             live_ += data.value("text").toString();
             if (live_.size() > 16000) live_ = live_.right(16000);
@@ -33,6 +67,7 @@ Fullscreen::Fullscreen(RpcClient &client) : client_(client) {
             status_ = QStringLiteral("工具输出：") + text.simplified().left(140);
         } else if (name == "approval") {
             pending_ = data;
+            scroll_ = 0;
             status_ = data.value("riskReason").toString(data.value("target").toString());
         } else if (name == "turnCompleted") {
             active_ = false; pending_ = {}; live_.clear(); calls_ = 0;
@@ -199,8 +234,9 @@ void Fullscreen::select(int index) {
     selection_ = index;
     projectId_ = entries_[index].projectId;
     sessionId_ = entries_[index].sessionId;
-    conversation_.clear(); live_.clear();
-    if (!sessionId_.isEmpty()) { refreshMessages(); refreshActive(); }
+    conversation_.clear(); live_.clear(); scroll_ = 0;
+    if (!sessionId_.isEmpty()) refreshMessages();
+    refreshActive();
     dirty_ = true;
 }
 void Fullscreen::refreshMessages() {
@@ -232,12 +268,63 @@ void Fullscreen::refreshActive() {
     dirty_ = true;
 }
 
+void Fullscreen::showWorkflow(const QString &example) {
+    QJsonObject params;
+    if (!projectId_.isEmpty()) params.insert("projectId", projectId_);
+    const bool preview = !example.isEmpty();
+    if (preview) {
+        params.insert("prompt", example);
+        params.insert("trigger", "chat");
+    }
+    const auto reply = client_.call(preview ? "previewWorkflow" : projectId_.isEmpty() ? "getGlobalWorkflow" : "getWorkflow", params);
+    if (!reply.value("ok").toBool()) { status_ = reply.value("error").toString(); return; }
+    const auto flow = reply.value("result").toObject();
+    const int width = qMax(60, terminalWidth());
+    auto append = [&](const QString &text) {
+        for (const auto &line : wrapLines(text, width - qMin(28, width / 3) - 3)) conversation_ << line;
+    };
+    scroll_ = 0;
+    append(QStringLiteral("工作流 · 版本 %1 · 规则版本 %2").arg(flow.value("revision").toInt()).arg(flow.value("ruleRevision").toInt()));
+    if (preview) {
+        append(QStringLiteral("对话预览 · ") + example);
+        append(QStringLiteral("分支 · %1 · %2").arg(flow.value("routeName").toString(), flow.value("reason").toString()));
+        int index = 0;
+        for (const auto &entry : flow.value("agents").toArray()) {
+            const auto agent = entry.toObject();
+            const auto tools = joinedStrings(agent.value("capabilityIds").toArray());
+            append(QStringLiteral("  %1. %2 · %3").arg(++index).arg(agent.value("name").toString(),
+                   tools.isEmpty() ? QStringLiteral("无可用工具") : tools));
+        }
+        status_ = QStringLiteral("仅预览分支和可用工具，未调用模型或执行工具 · ↑↓ 滚动");
+    } else {
+        append(QStringLiteral("按顺序匹配首个已启用的分支"));
+        for (const auto &entry : flow.value("routes").toArray()) {
+            const auto route = entry.toObject();
+            const auto trigger = route.value("trigger").toString();
+            const auto words = joinedStrings(route.value("keywords").toArray());
+            append(QStringLiteral("  %1 · %2 · %3 · %4")
+                   .arg(route.value("enabled").toBool() ? QStringLiteral("启用") : QStringLiteral("停用"),
+                        route.value("name").toString(),
+                        trigger == "chat" ? QStringLiteral("对话") : trigger == "schedule" ? QStringLiteral("定时") : QStringLiteral("全部"),
+                        words.isEmpty() ? QStringLiteral("不限关键词") : words));
+        }
+        append(QStringLiteral("默认分支 · ") + flow.value("fallback").toObject().value("name").toString("其他请求"));
+        for (const auto &entry : flow.value("nodes").toArray()) {
+            const auto node = entry.toObject();
+            if (node.value("type") == "agent")
+                append(QStringLiteral("智能体 · %1 · %2").arg(node.value("name").toString(),
+                       node.value("enabled").toBool(true) ? QStringLiteral("启用") : QStringLiteral("停用")));
+        }
+        status_ = QStringLiteral("输入 /flow 帮我搜下 PEARL 预览分支和可用工具 · ↑↓ 滚动");
+    }
+}
+
 void Fullscreen::submit() {
     const QString value = input_.trimmed(); input_.clear();
     if (value.isEmpty()) { dirty_ = true; return; }
     if (value == "/quit" || value == "/exit") { loop_.quit(); return; }
     if (value == "/help") {
-        status_ = QStringLiteral("Tab 导航；Ctrl+N 新会话；/project 路径；/models；/model ID；/capabilities；/flow；/stop；/approval on|off|all；/quit");
+        status_ = QStringLiteral("/flow [示例]；/capabilities；/project 路径；/models；/model ID；/stop；/approval on|off|all；/quit");
     } else if (value.startsWith("/project ")) {
         const auto reply = client_.call("addProject", {{"path", value.mid(9).trimmed()}});
         status_ = reply.value("ok").toBool() ? QStringLiteral("项目已加入") : reply.value("error").toString();
@@ -268,17 +355,8 @@ void Fullscreen::submit() {
             }
             status_ = QStringLiteral("用桌面端或 CLI capabilities show/save 配置");
         }
-    } else if (value == "/flow") {
-        const auto reply = client_.call("getExecutionFlow", {{"projectId", projectId_}});
-        if (!reply.value("ok").toBool()) status_ = reply.value("error").toString();
-        else {
-            conversation_ << QStringLiteral("通用执行流程：");
-            for (const QJsonValue &entry : reply.value("result").toObject().value("nodes").toArray()) {
-                const QJsonObject node = entry.toObject();
-                conversation_ << QStringLiteral("  %1 · %2").arg(node.value("title").toString(), node.value("subtitle").toString());
-            }
-            status_ = QStringLiteral("流程规则与能力配置影响之后的新回合");
-        }
+    } else if (value == "/flow" || value.startsWith("/flow ")) {
+        showWorkflow(value.mid(5).trimmed());
     } else if (value.startsWith("/model ")) {
         providerId_ = value.mid(7).trimmed(); status_ = QStringLiteral("当前模型连接：") + providerId_;
     } else if (value == "/stop") {
@@ -342,6 +420,10 @@ void Fullscreen::key(int code, QChar character) {
         const QString pendingName = pending_.value("name").toString();
         if (!pendingName.isEmpty() && pendingName != "ask_user" && input_.isEmpty()
             && (character == '1' || character == '2' || character == '3' || character == '4' || character == '0')) {
+            if (pendingName == "external_source" && character != '1' && character != '0') {
+                status_ = QStringLiteral("外部调用仅支持 1 批准一次，或 0 拒绝");
+                dirty_ = true; return;
+            }
             const bool critical = pending_.value("confirmationTotal").toInt() > 0;
             const bool scope = pendingName == "run_command" || pendingName == "start_background_job"
                 || !pending_.value("requiresExplicitApproval").toBool();
@@ -397,8 +479,10 @@ void Fullscreen::draw() {
     QStringList bodyLines;
     for (const auto &line : conversation_) bodyLines << line;
     if (!live_.isEmpty()) for (const auto &line : live_.split('\n')) bodyLines << QStringLiteral("助手… ") + line;
+    const bool external = pending_.value("name") == "external_source";
     if (!pending_.value("name").toString().isEmpty()) {
-        bodyLines << QStringLiteral("▸ 待确认：") + pending_.value("name").toString();
+        bodyLines << (external ? QStringLiteral("▸ 外部调用 · ") + pending_.value("title").toString()
+                               : QStringLiteral("▸ 待确认：") + pending_.value("name").toString());
         if (!pending_.value("agentName").toString().isEmpty())
             bodyLines << QStringLiteral("  执行智能体：") + pending_.value("agentName").toString();
         bodyLines << QStringLiteral("  原因：") + pending_.value("riskReason").toString();
@@ -406,14 +490,17 @@ void Fullscreen::draw() {
             bodyLines << QStringLiteral("  第 %1/%2 次确认：仅按 1 继续，按 0 取消")
                              .arg(pending_.value("confirmationStep").toInt())
                              .arg(pending_.value("confirmationTotal").toInt());
-        if (!pending_.value("command").toString().isEmpty())
-            bodyLines << QStringLiteral("  命令：") + pending_.value("command").toString();
         if (!pending_.value("target").toString().isEmpty())
-            bodyLines << QStringLiteral("  目标：") + pending_.value("target").toString();
+            bodyLines.append(wrapLines(QStringLiteral("  目标：") + pending_.value("target").toString(), body));
+        if (!pending_.value("command").toString().isEmpty()) {
+            const auto label = external ? QStringLiteral("  请求参数：\n") : QStringLiteral("  命令：");
+            bodyLines.append(wrapLines(label + pending_.value("command").toString(), body));
+        }
         if (!pending_.value("approvalScopeHint").toString().isEmpty())
-            bodyLines << QStringLiteral("  范围：") + pending_.value("approvalScopeHint").toString();
+            bodyLines.append(wrapLines(QStringLiteral("  范围：") + pending_.value("approvalScopeHint").toString(), body));
     }
     const int available = height - 5;
+    scroll_ = qMin(scroll_, qMax(0, int(bodyLines.size()) - available));
     const int start = qMax(0, bodyLines.size() - available - scroll_);
     for (int row = 0; row < available; ++row) {
         const int navIndex = row;
@@ -429,11 +516,14 @@ void Fullscreen::draw() {
                              : QStringLiteral("就绪");
     if (!pending_.value("name").toString().isEmpty()) {
         banner = QStringLiteral("待确认：") + pending_.value("riskReason").toString(pending_.value("target").toString());
+        if (external) banner = QStringLiteral("外部调用 · ") + pending_.value("target").toString();
         if (pending_.value("name").toString() == "ask_user") banner = QStringLiteral("请回答：") + pending_.value("target").toString();
     }
     output += "\x1b[1;30;46m" + fit(banner, width) + "\x1b[0m\n";
     output += fit(QStringLiteral("> ") + input_, width) + '\n';
-    const QString controls = pending_.value("name").toString() == "ask_user"
+    const QString controls = external
+        ? QStringLiteral("1=批准本次调用 0=拒绝 · ↑↓ 查看参数 · Ctrl+C 停止")
+        : pending_.value("name").toString() == "ask_user"
         ? QStringLiteral("输入回答并回车 · Ctrl+C 停止")
         : pending_.value("name").toString().isEmpty()
             ? QStringLiteral("Enter 发送/补充 · Tab 导航 · Ctrl+N 新会话 · Ctrl+C 停止/退出 · /help")

@@ -2,6 +2,7 @@
 
 #include <workbench/runtime_layout.hpp>
 #include <workbench/model_catalog.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QDateTime>
 #include <QDir>
@@ -161,7 +162,10 @@ void RpcService::attachWorker(wb::Workbench *worker) {
     connect(worker, &wb::Workbench::turnStarted, this, [this, worker](const QString &sessionId, const QString &turnId) {
         workersBySession_.insert(sessionId, worker);
         workersByTurn_.insert(turnId, worker);
-        event("turnStarted", {{"sessionId", sessionId}, {"turnId", turnId}});
+        const auto route = worker->activeRoute();
+        event("turnStarted", {{"sessionId", sessionId}, {"turnId", turnId},
+                              {"routeId", route.value("routeId")}, {"routeName", route.value("routeName")},
+                              {"routeReason", route.value("reason")}});
     });
     connect(worker, &wb::Workbench::turnCompleted, this, [this](const QString &sessionId, const QString &turnId, const QString &status, const QString &reason) {
         event("turnCompleted", {{"sessionId", sessionId}, {"turnId", turnId}, {"status", status}, {"reason", reason}});
@@ -292,9 +296,26 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
     } else if (method == "getWorkflow") {
         const QJsonObject value = workbench_.workflow(p.value("projectId").toString());
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+    } else if (method == "getDefaultWorkflow") {
+        if (p.value("preset") == "specialists") {
+            const auto config=workbench_.capabilityConfig();
+            if (config.isEmpty()) error=workbench_.lastError();
+            else result=wb::specialistWorkflow(config);
+        } else result = wb::defaultWorkflow();
     } else if (method == "getGlobalWorkflow") {
         const QJsonObject value = workbench_.globalWorkflow();
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+    } else if (method == "previewWorkflow") {
+        if ((p.contains("definition") && p.value("definition").toObject().isEmpty())
+            || (p.contains("trigger") && !p.value("trigger").isString())
+            || (p.contains("inspectRouteId") && !p.value("inspectRouteId").isString())
+            || (p.contains("projectId") && !p.value("projectId").isString())) {
+            error = "工作流预览参数无效";
+        } else {
+            const auto value = workbench_.previewWorkflow(p.value("prompt").toString(), p.value("trigger").toString("chat"),
+                p.value("projectId").toString(), p.value("definition").toObject(), p.value("inspectRouteId").toString());
+            if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+        }
     } else if (method == "getExecutionFlow") {
         const QJsonObject value = workbench_.executionFlow(p.value("projectId").toString());
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
@@ -317,7 +338,7 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
         const QJsonValue revision = p.value("expectedRevision");
         if (!revision.isDouble() || revision.toInteger(-1) < 0
             || revision.toInteger(-1) > std::numeric_limits<int>::max()
-            || !p.value("rules").isObject()) error = "通用流程节点规则参数无效";
+            || !p.value("rules").isObject()) error = "工作流节点规则参数无效";
         else {
             const QJsonObject value = workbench_.saveGeneralFlowRules(p.value("rules").toObject(), int(revision.toInteger()));
             if (value.isEmpty()) error = workbench_.lastError(); else result = value;
@@ -326,7 +347,7 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
         const QJsonValue revision = p.value("expectedRevision");
         if (!revision.isDouble() || revision.toInteger(-1) < 0
             || revision.toInteger(-1) > std::numeric_limits<int>::max()
-            || !p.value("definition").isObject()) error = "通用工作流参数无效";
+            || !p.value("definition").isObject()) error = "工作流参数无效";
         else {
             const QJsonObject value = workbench_.saveGlobalWorkflow(p.value("definition").toObject(), int(revision.toInteger()));
             if (value.isEmpty()) error = workbench_.lastError(); else result = value;

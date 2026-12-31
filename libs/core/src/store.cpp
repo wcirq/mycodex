@@ -21,6 +21,27 @@ namespace {
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 QString now() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
 QString nonNull(const QString &value) { return value.isNull() ? QStringLiteral("") : value; }
+
+QString missingCapability(const QJsonObject &workflow, const QSet<QString> &available, const QSet<QString> *removed = nullptr) {
+    auto owners = workflow.value("nodes").toArray();
+    for (const auto &route : workflow.value("routes").toArray()) owners.append(route);
+    owners.append(workflow.value("fallback").toObject());
+    for (const auto &value : owners) {
+        const auto owner = value.toObject();
+        for (const auto &tool : owner.value("capabilityIds").toArray()) {
+            const auto id = tool.toString();
+            if (!available.contains(id) && (!removed || removed->contains(id)))
+                return QStringLiteral("工作流「%1」引用了能力 %2，请先解除引用或改为停用").arg(owner.value("name").toString(), id);
+        }
+    }
+    return {};
+}
+QSet<QString> configuredCapabilities(const QJsonArray &sources) {
+    const auto &builtin = builtinCapabilityIds();
+    QSet<QString> ids(builtin.cbegin(), builtin.cend());
+    for (const auto &source : sources) ids.insert("source_" + source.toObject().value("id").toString());
+    return ids;
+}
 }
 
 Store::~Store() {
@@ -179,6 +200,13 @@ bool Store::setProjectPrompt(const QString &id, const QString &prompt) {
     if (!q.exec()) { error_ = q.lastError().text(); return false; }
     return q.numRowsAffected() > 0;
 }
+QJsonObject Store::withWorkflowRules(QJsonObject definition) const {
+    const auto stageRules = generalFlowRules();
+    if (stageRules.isEmpty()) return {};
+    definition.insert("rules", stageRules.value("rules"));
+    definition.insert("ruleRevision", stageRules.value("revision"));
+    return definition;
+}
 QJsonObject Store::workflow(const QString &projectId) const {
     if (project(projectId).id.isEmpty()) { error_ = "项目不存在"; return {}; }
     QSqlQuery global(db_);
@@ -189,7 +217,7 @@ QJsonObject Store::workflow(const QString &projectId) const {
     q.prepare("SELECT revision,definition FROM workflows WHERE project_id=?");
     q.addBindValue(projectId);
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
-    if (!q.next()) return defaultWorkflow();
+    if (!q.next()) return withWorkflowRules(defaultWorkflow());
     const QJsonDocument document = QJsonDocument::fromJson(q.value(1).toByteArray());
     if (!document.isObject()) { error_ = "工作流配置损坏"; return {}; }
     QJsonObject definition = document.object();
@@ -200,22 +228,22 @@ QJsonObject Store::workflow(const QString &projectId) const {
         error_ = "工作流配置无效：" + validationError;
         return {};
     }
-    return definition;
+    return withWorkflowRules(definition);
 }
 QJsonObject Store::globalWorkflow() const {
     QSqlQuery q(db_);
     q.prepare("SELECT value FROM settings WHERE key='global_agent_workflow'");
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
-    if (!q.next()) return defaultWorkflow();
+    if (!q.next()) return withWorkflowRules(defaultWorkflow());
     const QJsonDocument document = QJsonDocument::fromJson(q.value(0).toByteArray());
-    if (!document.isObject()) { error_ = "通用工作流配置损坏"; return {}; }
+    if (!document.isObject()) { error_ = "工作流配置损坏"; return {}; }
     QJsonObject definition = document.object();
     QString validationError;
     if (!validateWorkflow(definition, providers(), &validationError)) {
-        error_ = "通用工作流配置无效：" + validationError;
+        error_ = "工作流配置无效：" + validationError;
         return {};
     }
-    return definition;
+    return withWorkflowRules(definition);
 }
 QJsonObject Store::saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision) {
     if (expectedRevision < 0) { error_ = "工作流版本无效"; return {}; }
@@ -230,19 +258,38 @@ QJsonObject Store::saveGlobalWorkflow(const QJsonObject &definition, int expecte
     int revision = 0;
     if (existing.next()) {
         const QJsonDocument current = QJsonDocument::fromJson(existing.value(0).toByteArray());
-        if (!current.isObject()) { error_ = "通用工作流配置损坏"; db_.rollback(); return {}; }
+        if (!current.isObject()) { error_ = "工作流配置损坏"; db_.rollback(); return {}; }
         revision = current.object().value("revision").toInt();
     }
     existing.finish();
-    if (revision != expectedRevision) { error_ = "通用工作流已在其他窗口修改，请刷新"; db_.rollback(); return {}; }
+    if (revision != expectedRevision) { error_ = "工作流已在其他窗口修改，请刷新"; db_.rollback(); return {}; }
+    const auto config = capabilityConfig();
+    if (config.isEmpty()) { db_.rollback(); return {}; }
+    const auto missing = missingCapability(definition, configuredCapabilities(config.value("sources").toArray()));
+    if (!missing.isEmpty()) { error_ = missing; db_.rollback(); return {}; }
+    const auto currentRules = generalFlowRules();
+    if (currentRules.isEmpty()) { db_.rollback(); return {}; }
+    if (definition.contains("rules")) {
+        const int ruleRevision = definition.value("ruleRevision").toInt(-1);
+        if (ruleRevision < 0 || ruleRevision != currentRules.value("revision").toInt()) {
+            error_ = "工作流节点规则版本缺失或已在其他窗口修改，请刷新"; db_.rollback(); return {};
+        }
+        if (definition.value("rules") != currentRules.value("rules")
+            && writeGeneralFlowRules(definition.value("rules").toObject(), ruleRevision).isEmpty()) {
+            db_.rollback(); return {};
+        }
+    }
     QJsonObject saved = definition;
+    // Keep a single source of truth for clients still using saveGeneralFlowRules.
+    saved.remove("rules");
+    saved.remove("ruleRevision");
     saved.insert("revision", revision + 1);
     QSqlQuery write(db_);
     write.prepare("INSERT INTO settings(key,value) VALUES('global_agent_workflow',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     write.addBindValue(QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
     if (!write.exec()) { error_ = write.lastError().text(); db_.rollback(); return {}; }
     if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
-    return saved;
+    return withWorkflowRules(saved);
 }
 QJsonObject Store::generalFlowRules() const {
     QSqlQuery q(db_);
@@ -250,28 +297,28 @@ QJsonObject Store::generalFlowRules() const {
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
     if (!q.next()) return {{"revision", 0}, {"rules", QJsonObject{}}};
     const QJsonDocument document = QJsonDocument::fromJson(q.value(0).toByteArray());
-    if (!document.isObject()) { error_ = "通用流程节点规则损坏"; return {}; }
+    if (!document.isObject()) { error_ = "工作流节点规则损坏"; return {}; }
     return document.object();
 }
 QJsonObject Store::saveGeneralFlowRules(const QJsonObject &rules, int expectedRevision) {
-    static const QStringList allowed{"start", "route", "ask", "inspect", "model", "tool",
-                                     "approval", "execute", "judge", "finish", "retry"};
-    for (auto it = rules.begin(); it != rules.end(); ++it)
-        if (!allowed.contains(it.key()) || !it.value().isString() || it.value().toString().size() > 1500) {
-            error_ = "节点规则无效或超过 1500 字"; return {};
-        }
+    if (!validateWorkflowRules(rules, &error_)) return {};
     if (!db_.transaction()) { error_ = db_.lastError().text(); return {}; }
+    const auto saved = writeGeneralFlowRules(rules, expectedRevision);
+    if (saved.isEmpty()) { db_.rollback(); return {}; }
+    if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
+    return saved;
+}
+QJsonObject Store::writeGeneralFlowRules(const QJsonObject &rules, int expectedRevision) {
     const QJsonObject current = generalFlowRules();
     if (current.isEmpty() || current.value("revision").toInt() != expectedRevision) {
-        error_ = current.isEmpty() ? error_ : QStringLiteral("通用流程节点规则已被其他窗口修改，请刷新");
-        db_.rollback(); return {};
+        error_ = current.isEmpty() ? error_ : QStringLiteral("工作流节点规则已被其他窗口修改，请刷新");
+        return {};
     }
     QJsonObject saved{{"revision", expectedRevision + 1}, {"rules", rules}};
     QSqlQuery write(db_);
     write.prepare("INSERT INTO settings(key,value) VALUES('general_flow_rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     write.addBindValue(QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
-    if (!write.exec()) { error_ = write.lastError().text(); db_.rollback(); return {}; }
-    if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
+    if (!write.exec()) { error_ = write.lastError().text(); return {}; }
     return saved;
 }
 QJsonObject Store::capabilityConfig() const {
@@ -293,8 +340,7 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
     }
     const QJsonArray sources = config.value("sources").toArray();
     const QJsonObject builtinTools = config.value("builtinTools").toObject();
-    static const QStringList builtinNames{"list_files", "read_file", "search_code", "apply_patch",
-        "write_file", "run_command", "start_background_job", "ask_user"};
+    const auto &builtinNames = builtinCapabilityIds();
     for (auto it = builtinTools.begin(); it != builtinTools.end(); ++it)
         if (!builtinNames.contains(it.key()) || !it.value().isBool()) {
             error_ = "内置工具状态无效"; return {};
@@ -371,6 +417,23 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
         error_ = current.isEmpty() ? error_ : QStringLiteral("能力配置已在其他窗口修改，请刷新");
         db_.rollback(); return {};
     }
+    const auto available = configuredCapabilities(sanitized);
+    const auto removed = configuredCapabilities(current.value("sources").toArray()) - available;
+    if (!removed.isEmpty()) {
+        // Historical snapshots are immutable. Only currently editable definitions
+        // hold references, and a global definition supersedes legacy project ones.
+        QSqlQuery workflows(db_);
+        if (!workflows.exec("SELECT value FROM settings WHERE key='global_agent_workflow' UNION ALL "
+                            "SELECT definition FROM workflows WHERE NOT EXISTS "
+                            "(SELECT 1 FROM settings WHERE key='global_agent_workflow')")) {
+            error_ = workflows.lastError().text(); db_.rollback(); return {};
+        }
+        while (workflows.next()) {
+            const auto definition = QJsonDocument::fromJson(workflows.value(0).toByteArray()).object();
+            const auto missing = missingCapability(definition, available, &removed);
+            if (!missing.isEmpty()) { error_ = missing; db_.rollback(); return {}; }
+        }
+    }
     QJsonObject saved{{"revision", expectedRevision + 1}, {"sources", sanitized},
                       {"builtinTools", builtinTools}};
     QSqlQuery q(db_);
@@ -399,7 +462,13 @@ QJsonObject Store::saveWorkflow(const QString &projectId, const QJsonObject &def
         error_ = "工作流已被其他窗口修改，请刷新后重试";
         db_.rollback(); return {};
     }
+    const auto config = capabilityConfig();
+    if (config.isEmpty()) { db_.rollback(); return {}; }
+    const auto missing = missingCapability(definition, configuredCapabilities(config.value("sources").toArray()));
+    if (!missing.isEmpty()) { error_ = missing; db_.rollback(); return {}; }
     QJsonObject saved = definition;
+    saved.remove("rules");
+    saved.remove("ruleRevision");
     saved.insert("revision", currentRevision + 1);
     const QByteArray serialized = QJsonDocument(saved).toJson(QJsonDocument::Compact);
     QSqlQuery write(db_);
@@ -420,7 +489,7 @@ QJsonObject Store::saveWorkflow(const QString &projectId, const QJsonObject &def
         db_.rollback(); return {};
     }
     if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
-    return saved;
+    return withWorkflowRules(saved);
 }
 QVector<Session> Store::sessions(const QString &projectId) const {
     QVector<Session> items; QSqlQuery q(db_);

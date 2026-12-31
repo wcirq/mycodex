@@ -114,6 +114,8 @@ int main(int argc, char **argv) {
                     respond(socket, answer("checking vector", "vector-1", "source_vector", {{"query", "design"}}));
                 else if (modelRequests == 8)
                     respond(socket, answer("checking API", "api-1", "source_api", {{"query", "weather"}}));
+                else if (modelRequests == 10 || modelRequests == 12)
+                    respond(socket, answer("external API", "api-confirm", "source_api", {{"query", "weather"}}));
                 else respond(socket, answer("final with sources"));
             }
         });
@@ -209,5 +211,29 @@ int main(int argc, char **argv) {
         {"id", "safe"}, {"kind", "git"}, {"name", "Git"}, {"enabled", true}, {"apiKey", "MUST_NOT_PERSIST"}}}}}, 4);
     check(sanitized.value("revision").toInt() == 5, "save sanitized config");
     check(!QJsonDocument(core.capabilityConfig()).toJson().contains("MUST_NOT_PERSIST"), "secret value rejected from storage");
+    const auto guarded = core.saveCapabilityConfig({{"sources", QJsonArray{QJsonObject{
+        {"id", "api"}, {"kind", "api_http"}, {"name", "External API"}, {"enabled", true},
+        {"url", endpoint + "/api"}, {"queryParam", "q"}, {"readOnly", false}}}}}, 5);
+    check(guarded.value("revision").toInt() == 6, "save API that requires manual confirmation");
+    int confirmations = 0;
+    QObject::connect(&core, &wb::Workbench::approvalRequired, &loop, [&] {
+        const auto pending = core.pending();
+        check(pending.name == "external_source" && pending.requiresExplicitApproval
+              && pending.target.contains(endpoint + "/api")
+              && QJsonDocument::fromJson(pending.command.toUtf8()).object().value("q") == "weather",
+              "external approval shows the exact target and request arguments");
+        check(sourceRequests == 3 && !core.approveForTurn() && !core.approveForSession()
+              && !core.approveForSessionAll(), "bulk grants cannot accept the pending external call");
+        ++confirmations;
+        check(core.approve(confirmations == 2), "decline the first call and allow the second once");
+    }, Qt::QueuedConnection);
+    for (int n=1; n<=2; ++n) {
+        finished = success = false;
+        check(core.start(sessionId, "Review this API request", providerId, true), "guarded API turn started");
+        QTimer::singleShot(12000, &loop, &QEventLoop::quit);
+        loop.exec();
+        check(finished && success && confirmations == n && sourceRequests == (n == 1 ? 3 : 4),
+              "the service receives only the explicitly approved call");
+    }
     return 0;
 }

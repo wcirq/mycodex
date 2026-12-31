@@ -1,7 +1,7 @@
 #include "mainwindow.hpp"
 #include "theme.hpp"
 #include "workflow_editor.hpp"
-#include "general_flow_dialog.hpp"
+#include "workflow_designer.hpp"
 #include "capability_dialog.hpp"
 
 #include <QActionGroup>
@@ -150,6 +150,8 @@ QString toolLabel(const QJsonObject &data) {
     if (name == "run_command") return QStringLiteral("运行命令：") + oneLine(args.value("command").toString(), 66);
     if (name == "start_background_job") return QStringLiteral("启动后台任务：") + oneLine(args.value("title").toString(), 66);
     if (name == "ask_user") return QStringLiteral("向用户提问");
+    if (!data.value("sourceName").toString().isEmpty())
+        return data.value("sourceName").toString() + "  " + oneLine(args.value("query").toString(),52);
     return name.isEmpty() ? QStringLiteral("工具操作") : name;
 }
 }
@@ -195,14 +197,10 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     header->addWidget(conversationTitle_, 1);
     providerCombo_ = new QComboBox(middle); providerCombo_->setMinimumWidth(190); providerCombo_->setMaximumWidth(290);
     header->addWidget(providerCombo_);
-    auto *workflowButton = new QPushButton(QStringLiteral("流程图"), middle);
+    auto *workflowButton = new QPushButton(QStringLiteral("工作流"), middle);
     workflowButton->setObjectName("workflowButton");
-    workflowButton->setToolTip(QStringLiteral("只读查看本会话实际经过的智能体和内部步骤"));
+    workflowButton->setToolTip("编辑所有项目的工作流，带入当前输入预览路径");
     header->addWidget(workflowButton);
-    auto *generalFlowButton = new QPushButton(QStringLiteral("通用流程"), middle);
-    generalFlowButton->setObjectName("generalFlowButton");
-    generalFlowButton->setToolTip(QStringLiteral("查看通用分支与循环，并编辑所有项目后续回合使用的智能体工作流"));
-    header->addWidget(generalFlowButton);
     auto *resourcesButton = new QPushButton(QStringLiteral("能力中心"), middle);
     resourcesButton->setObjectName("resourceCenterButton");
     resourcesButton->setToolTip(QStringLiteral("管理模型、智能体、知识库、向量库、MCP、Skills 和工具"));
@@ -313,7 +311,31 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     composerActions->addWidget(approvalMode_);
     auto *composerHint = new QLabel("Ctrl+Enter 发送 · 高风险操作单独确认", composerCard);
     composerHint->setObjectName("composerHint"); composerHint->setStyleSheet("font-size:13px;");
-    composerActions->addWidget(composerHint); composerActions->addStretch();
+    composerHint->setTextFormat(Qt::PlainText);
+    composerHint->setMinimumWidth(0); composerHint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    previewTimer_ = new QTimer(this);
+    previewTimer_->setSingleShot(true); previewTimer_->setInterval(400);
+    connect(composer_, &QPlainTextEdit::textChanged, this, [this]{previewTimer_->start();});
+    connect(previewTimer_,&QTimer::timeout,this,[this,composerHint] {
+        composerHint->setToolTip({});
+        const bool steering=running_ && activeSessionId_==sessionId_;
+        const auto text=composer_->toPlainText().trimmed();
+        if (steering || text.isEmpty()) {
+            composerHint->setText(steering ? "沿用本轮工作流" : "Ctrl+Enter 发送 · 高风险操作单独确认");
+            return;
+        }
+        const auto reply=backend_.call("previewWorkflow",{{"prompt",text},{"projectId",projectId_}});
+        if (text!=composer_->toPlainText().trimmed()) return;
+        const auto plan=reply.value("result").toObject();
+        if (!reply.value("ok").toBool()) {
+            composerHint->setText("工作流预览不可用"); composerHint->setToolTip(reply.value("error").toString()); return;
+        }
+        QStringList path;
+        for (const auto &v : plan.value("agents").toArray()) path << v.toObject().value("name").toString();
+        composerHint->setText("预计  ·  " + oneLine(plan.value("routeName").toString(),16));
+        composerHint->setToolTip((plan.value("reason").toString()+"\n"+path.join(" → ")+"\n点击上方「工作流」查看分配").toHtmlEscaped());
+    });
+    composerActions->addWidget(composerHint,1);
     cancelButton_ = new QPushButton("停止", composerCard); cancelButton_->setObjectName("cancelButton"); composerActions->addWidget(cancelButton_);
     sendButton_ = new QPushButton("发送", composerCard); sendButton_->setObjectName("sendButton"); composerActions->addWidget(sendButton_);
     composerLayout->addLayout(composerActions); middleLayout->addWidget(composerCard);
@@ -333,17 +355,21 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     connect(themeLightAction, &QAction::triggered, this, []() { ThemeManager::instance().setMode(ThemeMode::Light); });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
             [this, updateThemeChecks](bool) { updateThemeChecks(); applyTheme(); });
-    connect(workflowButton, &QPushButton::clicked, this, [this]() { openWorkflow(); });
-    connect(generalFlowButton, &QPushButton::clicked, this, [this]() {
-        auto *dialog = new GeneralFlowDialog(backend_, this);
+    connect(workflowButton, &QPushButton::clicked, this, [this]() {
+        if (auto *open = findChild<QDialog *>("workflowDesigner",Qt::FindDirectChildrenOnly); open && open->isVisible()) {
+            open->raise(); open->activateWindow(); return;
+        }
+        auto *dialog = new WorkflowDesigner(backend_, this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->previewInput(running_ && activeSessionId_==sessionId_ ? QString() : composer_->toPlainText(),false,projectId_);
+        connect(dialog, &QDialog::finished, this, [this]{refreshProviders(); previewTimer_->start();});
         dialog->show();
     });
     connect(resourcesButton, &QPushButton::clicked, this, [this]() {
         auto *dialog = new CapabilityDialog(backend_, this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->show();
-        connect(dialog, &QDialog::finished, this, [this]() { refreshProviders(); });
+        connect(dialog, &QDialog::finished, this, [this]() { refreshProviders(); previewTimer_->start(); });
     });
     connect(runtimeAction, &QAction::triggered, this, [this]() {
         const QJsonObject runtime = request("runtimeInfo").toObject();
@@ -744,7 +770,7 @@ void MainWindow::renderChat() {
     QString body = themed("<html><body style='background:#171719;color:#e8e8ea;font-family:Microsoft YaHei UI,Noto Sans CJK SC;font-size:15px;'>");
     if (messages_.isEmpty()) {
         body += themed("<div style='margin:70px 15%;font-size:18px;color:#dddde0;'>开始一个新对话</div>"
-                       "<div style='margin:0 15%;color:#a9a9af;'>选择项目，在下方描述想完成的编程任务。</div>");
+                       "<div style='margin:0 15%;color:#a9a9af;'>描述编程、电脑操作或知识问答任务。输入后可在「工作流」预览处理路径。</div>");
     }
     struct MessageTurn {
         QJsonObject user;
@@ -860,7 +886,7 @@ void MainWindow::renderChat() {
         }
         if (eventTurn && active && latest.isEmpty())
             latest = partial.isEmpty() ? QStringLiteral("正在请求模型") : QStringLiteral("正在生成回复");
-        const bool hasProcess = !processItems.isEmpty() || active;
+        const bool hasProcess = !processItems.isEmpty() || active || eventTurn;
         if (hasProcess) {
             QString summary;
             if (active) summary = "正在处理";
@@ -874,13 +900,17 @@ void MainWindow::renderChat() {
             if (!counts.isEmpty()) summary += " · " + counts.join(" · ");
             const QString toggleId = eventTurn ? eventTurn->id : sessionId_ + "-message-" + QString::number(index);
             const bool expanded = expandedTurns_.contains(toggleId);
-            body += themed("<div style='margin:16px 13% 8px 2px;padding:8px 11px;color:#9b9ca5;background:#222226;'>"
-                           "<a style='color:#b9bac4;text-decoration:none;' href='workbench://turn/")
+            body += themed("<div style='margin:16px 13% 8px 2px;padding:8px 11px;color:#9b9ca5;background:#222226;'>");
+            if (!processItems.isEmpty() || active)
+                body += themed("<a style='color:#b9bac4;text-decoration:none;' href='workbench://turn/")
                     + QString::fromLatin1(QUrl::toPercentEncoding(toggleId)) + "'>"
                     + html(summary) + (expanded ? QStringLiteral("  ▴") : QStringLiteral("  ▾")) + "</a>";
             if (eventTurn)
                 body += themed(" &nbsp; <a style='color:#9daed4;text-decoration:none;' href='workbench://flow/")
-                        + QString::fromLatin1(QUrl::toPercentEncoding(eventTurn->id)) + "'>流程图 ↗</a>";
+                        + QString::fromLatin1(QUrl::toPercentEncoding(eventTurn->id)) + "'>工作流"
+                        + (eventTurn->routeName.isEmpty() ? QString() : " · "+html(oneLine(eventTurn->routeName,24)))+" ↗</a>";
+            if (expanded && eventTurn && !eventTurn->routeReason.isEmpty())
+                body += "<div>"+html(eventTurn->routeReason)+"</div>";
             if (expanded) for (const QString &row : processItems) body += row;
             body += "</div>";
         }
@@ -1031,6 +1061,8 @@ void MainWindow::handleTaskEvent(const QString &name, const QJsonObject &data) {
     }
     TurnDisplay &turn = turns_[turnIndices_.value(turnId)];
     if (name == "turnStarted") {
+        turn.routeName = data.value("routeName").toString();
+        turn.routeReason = data.value("routeReason").toString();
         turn.prompt = data.value("prompt").toString();
         turn.status = "inProgress";
         if (!replayingEvents_) {
@@ -1107,7 +1139,8 @@ void MainWindow::updateRunControls() {
     approvalMode_->setEnabled(!projectId_.isEmpty());
     sendButton_->setToolTip(canSteer ? QStringLiteral("立即补充当前任务；下一次模型请求将看到这条指示") : QString());
     cancelButton_->setToolTip(canSteer ? QStringLiteral("停止当前会话的任务") : QString());
-    composer_->setPlaceholderText(canSteer ? "输入要立即加入当前任务的补充或纠正…" : "描述任务；模型会检索代码、修改文件并验证结果…");
+    composer_->setPlaceholderText(canSteer ? "输入要立即加入当前任务的补充或纠正…" : "描述任务，或提出问题…");
+    if (previewTimer_) previewTimer_->start();
     updateAttachmentControls();
     updateModelCallCount();
     if (modelCallTimer_) {
@@ -1223,7 +1256,7 @@ void MainWindow::showProcessItem(const QString &itemId) {
 }
 void MainWindow::openWorkflow(const QString &turnId) {
     if (projectId_.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("智能体流程"), QStringLiteral("请先选择一个项目。"));
+        QMessageBox::information(this, QStringLiteral("工作流"), QStringLiteral("请先选择一个项目。"));
         return;
     }
     auto *editor = new WorkflowEditor(backend_, projectId_, sessionId_, turnId, this);
@@ -1258,7 +1291,7 @@ void MainWindow::showReview(const QJsonObject &pending) {
     const bool critical = pending.value("confirmationTotal").toInt() > 0;
     approveAllSessionButton_->setVisible(active && !question && !modelBudget && !critical);
     approveAllSessionButton_->setEnabled(active && !question && !modelBudget && !critical);
-    if (critical) {
+    if (critical || pendingName=="external_source") {
         approveTurnButton_->hide(); approveSessionButton_->hide();
     }
     approvalScopeHint_->setVisible(active && !question);
@@ -1280,6 +1313,14 @@ void MainWindow::showReview(const QJsonObject &pending) {
     const QString agentLine = agent.isEmpty() ? QString() : QStringLiteral("执行智能体：") + agent + '\n';
     const QString reason = pending.value("riskReason").toString().trimmed();
     const QString riskLine = reason.isEmpty() ? QString() : QStringLiteral("需确认的原因：") + reason + "\n\n";
+    if (name=="external_source") {
+        reviewTitle_->setText("待批准调用  ·  "+pending.value("title").toString());
+        review_->setPlainText(riskLine+agentLine+"目标  "+pending.value("target").toString()
+                              +"\n\n请求参数\n"+pending.value("command").toString());
+        approvalScopeHint_->setText(pending.value("approvalScopeHint").toString());
+        approveAllSessionButton_->hide();
+        return;
+    }
     if (modelBudget) {
         const int used = pending.value("modelCallsUsed").toInt(modelCallsUsed_);
         const int budget = pending.value("modelCallBudget").toInt(modelCallBudget_);
@@ -1481,6 +1522,13 @@ void MainWindow::addSchedule() {
     auto *name = new QLineEdit(&dialog); auto *prompt = new QPlainTextEdit(&dialog); prompt->setPlaceholderText("每次运行时交给模型的任务"); prompt->setFixedHeight(105);
     auto *interval = new QSpinBox(&dialog); interval->setRange(1, 10080); interval->setValue(1440); interval->setSuffix(" 分钟");
     form->addRow("名称", name); form->addRow("任务内容", prompt); form->addRow("运行间隔", interval);
+    auto *preview = new QPushButton("预览定时任务的工作流", &dialog);
+    form->addRow(preview);
+    connect(preview,&QPushButton::clicked,&dialog,[this,prompt,&dialog]{
+        WorkflowDesigner designer(backend_,&dialog);
+        designer.previewInput(prompt->toPlainText(),true,projectId_); designer.exec();
+        refreshProviders(); previewTimer_->start();
+    });
     layout->addLayout(form);
     layout->addWidget(new QLabel("规则属于当前项目，并链接到当前会话。后台运行默认拒绝写入与命令操作。", &dialog));
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);

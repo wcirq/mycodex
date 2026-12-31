@@ -12,6 +12,8 @@
 
 ## 2. 结构
 
+当前工作流的定义、预览、执行和事件回放由无界面后端管理。桌面端通过工作流编辑器调整分支、智能体、阶段指引和能力范围，能力中心维护连接和工具。TUI、命令行与桌面端共用后端的匹配和授权逻辑。详见[工作流设计](workflow-design.md)和[工作流编辑与运行记录](workflow-visualization.md)。
+
 ```mermaid
 flowchart LR
   D[Qt Widgets 桌面版] --> R[共享 RPC 客户端]

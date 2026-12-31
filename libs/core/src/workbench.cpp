@@ -393,19 +393,25 @@ QJsonObject Workbench::globalWorkflow() const {
     if (definition.isEmpty()) error_ = store_.lastError();
     return definition;
 }
-QJsonObject Workbench::executionFlow(const QString &projectId) const {
-    const QJsonObject agents = projectId.isEmpty() ? store_.globalWorkflow() : store_.workflow(projectId);
-    const QJsonObject rules = store_.generalFlowRules();
-    if (agents.isEmpty() || rules.isEmpty()) {
-        error_ = store_.lastError();
-        return {};
-    }
+QJsonObject Workbench::previewWorkflow(const QString &prompt, const QString &trigger,
+                                       const QString &projectId, const QJsonObject &draft,
+                                       const QString &inspectRouteId) const {
+    if (trigger != "chat" && trigger != "schedule") { error_ = "请选择对话或定时任务进行预览"; return {}; }
+    if (inspectRouteId.isEmpty() && prompt.trimmed().isEmpty()) { error_ = "请输入预览内容"; return {}; }
+    const auto definition = draft.isEmpty() ? (projectId.isEmpty() ? globalWorkflow() : workflow(projectId)) : draft;
+    if (definition.isEmpty() || !validateWorkflow(definition, providers(), &error_)) return {};
+    const auto capabilities = capabilityConfig();
+    if (capabilities.isEmpty()) return {};
+    const auto result = resolveWorkflow(definition, capabilities, prompt, trigger, inspectRouteId);
+    if (result.preview.isEmpty()) error_ = "指定的工作流分支不存在";
+    return result.preview;
+}
+namespace {
+QJsonObject executionSnapshotFor(const QJsonObject &agents, const QJsonObject &capabilities) {
     QJsonObject definition = defaultExecutionFlow();
     definition.insert("agentWorkflow", agents);
-    definition.insert("rules", rules.value("rules"));
-    definition.insert("ruleRevision", rules.value("revision"));
-    const QJsonObject capabilities = store_.capabilityConfig();
-    if (capabilities.isEmpty()) { error_ = store_.lastError(); return {}; }
+    definition.insert("rules", agents.value("rules"));
+    definition.insert("ruleRevision", agents.value("ruleRevision"));
     definition.insert("capabilities", capabilities);
     QJsonArray nodes = definition.value("nodes").toArray();
     QJsonArray edges = definition.value("edges").toArray();
@@ -424,6 +430,14 @@ QJsonObject Workbench::executionFlow(const QString &projectId) const {
     definition.insert("nodes", nodes);
     definition.insert("edges", edges);
     return definition;
+}
+} // namespace
+QJsonObject Workbench::executionFlow(const QString &projectId) const {
+    const auto agents = projectId.isEmpty() ? globalWorkflow() : workflow(projectId);
+    if (agents.isEmpty()) return {};
+    const auto capabilities = capabilityConfig();
+    if (capabilities.isEmpty()) return {};
+    return executionSnapshotFor(agents, capabilities);
 }
 QJsonObject Workbench::saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision) {
     const QJsonObject saved = store_.saveGlobalWorkflow(definition, expectedRevision);
@@ -630,12 +644,10 @@ bool Workbench::setSessionAutoApprove(const QString &sessionId, bool enabled) {
     }
     return ok;
 }
-QString Workbench::effectivePrompt(const QString &projectId) const {
-    const auto p = store_.project(projectId);
-    QString prompt = PromptBuilder::compose(basePrompt(), globalPrompt(), p.prompt, p.path);
-    const QJsonObject rules = store_.generalFlowRules().value("rules").toObject();
+namespace {
+QString withStageRules(QString prompt, const QJsonObject &rules) {
     if (!rules.isEmpty()) {
-        prompt += QStringLiteral("\n\n## 通用流程节点规则\n");
+        prompt += QStringLiteral("\n\n## 工作流节点规则\n");
         static const QStringList order{"start", "route", "ask", "inspect", "model", "tool",
                                        "approval", "execute", "judge", "finish", "retry"};
         for (const QString &id : order) {
@@ -646,21 +658,15 @@ QString Workbench::effectivePrompt(const QString &projectId) const {
     }
     return prompt;
 }
+} // namespace
+QString Workbench::effectivePrompt(const QString &projectId) const {
+    const auto p = store_.project(projectId);
+    return withStageRules(PromptBuilder::compose(basePrompt(), globalPrompt(), p.prompt, p.path),
+                          store_.generalFlowRules().value("rules").toObject());
+}
 QString Workbench::previewPrompt(const QString &projectId, const QString &base, const QString &global, const QString &projectRules) const {
-    QString preview = PromptBuilder::compose(base, global, projectRules, store_.project(projectId).path);
-    const QJsonObject rules = store_.generalFlowRules().value("rules").toObject();
-    if (!rules.isEmpty()) {
-        preview += QStringLiteral("\n\n## 通用流程节点规则\n");
-        for (const QString &id : {QStringLiteral("start"), QStringLiteral("route"), QStringLiteral("ask"),
-                                  QStringLiteral("inspect"), QStringLiteral("model"), QStringLiteral("tool"),
-                                  QStringLiteral("approval"), QStringLiteral("execute"), QStringLiteral("judge"),
-                                  QStringLiteral("finish"), QStringLiteral("retry")}) {
-            const QString rule = rules.value(id).toString().trimmed();
-            if (!rule.isEmpty()) preview += QStringLiteral("- %1：%2\n").arg(id, rule);
-        }
-        preview += QStringLiteral("节点规则指导决策；文件路径限制、危险操作审批和中断机制始终由后端执行。\n");
-    }
-    return preview;
+    return withStageRules(PromptBuilder::compose(base, global, projectRules, store_.project(projectId).path),
+                          store_.generalFlowRules().value("rules").toObject());
 }
 QVector<Schedule> Workbench::schedules(const QString &projectId) const { return store_.schedules(projectId); }
 QString Workbench::addSchedule(const Schedule &value) {
@@ -771,6 +777,23 @@ void Workbench::recordGate(const QString &phase, const Pending &proposal, const 
     emit changed();
 }
 
+QString Workbench::promptForAgent(int index) const {
+    const auto &agent = activeAgents_.at(index);
+    const auto allowed = agent.value("capabilityIds").toArray();
+    QString prompt = agentSystemPrompt(baseSystemPrompt_, agent, index, activeAgents_.size());
+    if (allowed.isEmpty()) return prompt + QStringLiteral("\n\n当前智能体没有可调用的工具。");
+    QStringList builtins;
+    for (const auto &name : builtinCapabilityIds()) if (allowed.contains(name)) builtins << name;
+    prompt += QStringLiteral("\n\n## 本次允许使用的工具\n");
+    if (!builtins.isEmpty()) prompt += builtins.join(", ") + '\n';
+    for (const auto &value : activeExtraTools_) {
+        const auto tool = value.toObject();
+        if (allowed.contains(tool.value("name")))
+            prompt += QStringLiteral("- ") + tool.value("name").toString() + QStringLiteral("：")
+                + tool.value("description").toString() + '\n';
+    }
+    return prompt + QStringLiteral("只使用本次提供的工具，引用外部资料时注明来源。");
+}
 bool Workbench::activateAgent(int index) {
     if (index < 0 || index >= activeAgents_.size() || index >= activeAgentProviders_.size()) {
         error_ = "工作流智能体索引无效"; return false;
@@ -789,7 +812,7 @@ bool Workbench::activateAgent(int index) {
     }
     activeProvider_ = provider;
     activeAgentTools_ = agent.value("tools").toBool(true);
-    activeSystemPrompt_ = agentSystemPrompt(baseSystemPrompt_, agent, index, activeAgents_.size());
+    activeSystemPrompt_ = promptForAgent(index);
     activeAgentInputTokens_ = 0; activeAgentOutputTokens_ = 0; activeAgentUsageKnown_ = true;
     activeAgentStartedAt_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     activeAgentTimer_.start();
@@ -800,7 +823,9 @@ bool Workbench::activateAgent(int index) {
         const QJsonObject data{{"agentId", agent.value("id")}, {"nodeId", agent.value("id")},
                                {"agentName", agent.value("name")}, {"index", index},
                                {"providerId", provider.id}, {"model", provider.model},
-                               {"tools", activeAgentTools_}, {"startedAt", activeAgentStartedAt_},
+                               {"tools", !agent.value("capabilityIds").toArray().isEmpty()},
+                               {"capabilityIds", agent.value("capabilityIds")},
+                               {"startedAt", activeAgentStartedAt_},
                                {"handoff", truncated(previousAgentOutput_, 12000)},
                                {"systemPromptSha256", promptHash}};
         if (!store_.appendEvent(activeTurnId_, "agent.started", data)) {
@@ -841,19 +866,22 @@ bool Workbench::start(const QString &sessionId, const QString &prompt, const QSt
     if (prompt.trimmed().isEmpty()) { error_ = "任务内容为空"; return false; }
     const auto s = store_.session(sessionId); const auto p = store_.project(s.projectId);
     if (s.id.isEmpty() || p.id.isEmpty() || !QFileInfo(p.path).isDir()) { error_ = "项目或会话不可用"; return false; }
+    const auto definition = workflow(s.projectId);
+    if (definition.isEmpty()) return false;
+    const auto config = capabilityConfig();
+    if (config.isEmpty()) return false;
+    const auto route = resolveWorkflow(definition, config, prompt, activeScheduleRunId_.isEmpty() ? "chat" : "schedule");
+    const auto agents = orderedAgentNodes(route.definition);
+    if (agents.isEmpty()) { error_ = "本次工作流分支没有可用智能体"; return false; }
     const auto selected = store_.provider(providerId.isEmpty() ? s.providerId : providerId);
-    if (selected.id.isEmpty() || selected.model.isEmpty() || !selected.enabled) { error_ = "请选择已启用的模型连接"; return false; }
-    const QJsonObject definition = store_.workflow(s.projectId);
-    QVector<QJsonObject> agents;
-    for (const QJsonObject &agent : orderedAgentNodes(definition))
-        if (agent.value("enabled").toBool(true)) agents.push_back(agent);
-    if (definition.isEmpty() || agents.isEmpty()) { error_ = "工作流不可用：" + store_.lastError(); return false; }
     QVector<Provider> agentProviders;
     for (const QJsonObject &agent : agents) {
         const QString overrideId = agent.value("providerId").toString();
         const Provider effective = overrideId.isEmpty() ? selected : store_.provider(overrideId);
         if (effective.id.isEmpty() || effective.model.isEmpty() || !effective.enabled) {
-            error_ = "工作流智能体的模型连接不可用：" + agent.value("name").toString(); return false;
+            error_ = overrideId.isEmpty() ? QStringLiteral("请选择已启用的模型连接")
+                                          : QStringLiteral("工作流智能体的模型连接不可用：") + agent.value("name").toString();
+            return false;
         }
         agentProviders.push_back(effective);
     }
@@ -883,20 +911,16 @@ bool Workbench::start(const QString &sessionId, const QString &prompt, const QSt
         attachments.append(item);
     }
     activeSessionId_ = sessionId; activeProjectPath_ = p.path;
-    activeWorkflow_ = definition; activeAgents_ = agents; activeAgentProviders_ = agentProviders;
-    activeCapabilityConfig_ = store_.capabilityConfig();
-    if (activeCapabilityConfig_.isEmpty()) { error_ = store_.lastError(); return false; }
+    activeWorkflow_ = route.definition; activeRoute_ = route.preview;
+    activeAgents_ = agents; activeAgentProviders_ = agentProviders;
+    activeCapabilityConfig_ = config;
     activeExtraTools_ = externalTools(activeCapabilityConfig_);
     activeAgentIndex_ = -1; activeAgentStarted_ = false; activeAgentHandoffIndex_ = -1;
     activeAgentHandoffText_.clear(); previousAgentOutput_.clear();
-    baseSystemPrompt_ = effectivePrompt(s.projectId);
-    if (!activeExtraTools_.isEmpty()) {
-        baseSystemPrompt_ += QStringLiteral("\n\n## 已配置的外部能力\n按任务需要选择下列工具；引用外部资料时注明来源。\n");
-        for (const QJsonValue &value : activeExtraTools_)
-            baseSystemPrompt_ += QStringLiteral("- ") + value.toObject().value("name").toString()
-                + QStringLiteral("：") + value.toObject().value("description").toString() + QLatin1Char('\n');
-    }
-    activeSystemPrompt_ = agentSystemPrompt(baseSystemPrompt_, agents.first(), 0, agents.size());
+    baseSystemPrompt_ = withStageRules(PromptBuilder::compose(basePrompt(), globalPrompt(), p.prompt, p.path),
+                                       definition.value("rules").toObject());
+    if (!route.prompt.isEmpty()) baseSystemPrompt_ += QStringLiteral("\n\n## 工作流分支指令\n") + route.prompt;
+    activeSystemPrompt_ = promptForAgent(0);
     activeProvider_ = agentProviders.first();
     steps_ = 0; modelCallBudget_ = 0; activeRouteRecorded_ = false; turnCommandGrants_.clear();
     busy_ = true; queuedSteer_.clear(); queuedSteerAttachments_.clear(); autoApproveTurn_ = autoApprove && !unattended_;
@@ -907,6 +931,9 @@ bool Workbench::start(const QString &sessionId, const QString &prompt, const QSt
     const QString promptHash = QString::fromLatin1(
         QCryptographicHash::hash(activeSystemPrompt_.toUtf8(), QCryptographicHash::Sha256).toHex());
     if (!store_.appendEvent(activeTurnId_, "turn.started", {{"prompt", prompt}, {"providerId", activeProvider_.id},
+                                                            {"routeId", activeRoute_.value("routeId")},
+                                                            {"routeName", activeRoute_.value("routeName")},
+                                                            {"routeReason", activeRoute_.value("reason")},
                                                             {"model", activeProvider_.model}, {"systemPromptSha256", promptHash},
                                                             {"autoApproveTurn", autoApproveTurn_}})) {
         error_ = "任务开始事件保存失败：" + store_.lastError();
@@ -917,14 +944,18 @@ bool Workbench::start(const QString &sessionId, const QString &prompt, const QSt
         error_ = "工作流快照保存失败：" + store_.lastError();
         finish(false, error_); return false;
     }
-    const QJsonObject executionSnapshot = executionFlow(s.projectId);
+    const QJsonObject executionSnapshot = executionSnapshotFor(definition, config);
     if (executionSnapshot.isEmpty() || !store_.appendEvent(activeTurnId_, "execution_flow.snapshot",
                                                             {{"definition", executionSnapshot}})) {
-        error_ = "通用执行流程快照保存失败：" + (executionSnapshot.isEmpty() ? error_ : store_.lastError());
+        error_ = "工作流完整快照保存失败：" + (executionSnapshot.isEmpty() ? error_ : store_.lastError());
         finish(false, error_); return false;
     }
-    store_.appendEvent(activeTurnId_, "capability.snapshot", {{"config", activeCapabilityConfig_}});
-    store_.appendEvent(activeTurnId_, "execution_flow.node", {{"nodeId", "start"}, {"status", "completed"}});
+    if (!store_.appendEvent(activeTurnId_, "capability.snapshot", {{"config", activeCapabilityConfig_}})
+        || !store_.appendEvent(activeTurnId_, "execution_flow.node", {{"nodeId", "start"}, {"status", "completed"}})
+        || !store_.appendEvent(activeTurnId_, "workflow.route", activeRoute_)) {
+        error_ = "工作流分支记录保存失败：" + store_.lastError();
+        finish(false, error_); return false;
+    }
     emit turnStarted(sessionId, activeTurnId_);
     if (!activateAgent(0)) { finish(false, error_); return false; }
     const QString userItemId = itemId();
@@ -991,22 +1022,17 @@ void Workbench::sendRequest() {
         message.meta.insert("attachment_payloads", payloads);
     }
     const QJsonObject agent = activeAgents_.value(activeAgentIndex_);
-    const bool restricted = agent.contains("capabilityIds");
     const QJsonArray assigned = agent.value("capabilityIds").toArray();
-    QJsonArray extraForAgent;
-    for (const QJsonValue &value : activeExtraTools_)
-        if (!restricted || assigned.contains(value.toObject().value("name"))) extraForAgent.append(value);
     const auto requestData = Gateway::build(activeProvider_, activeSystemPrompt_,
-                                            history, currentKey(), activeAgentTools_, true, extraForAgent);
+                                            history, currentKey(), !assigned.isEmpty(), true, activeExtraTools_);
     QJsonObject requestBodyObject = requestData.body;
-    if (activeAgentTools_) {
+    if (!assigned.isEmpty()) {
         QJsonArray allowed;
-        const QJsonObject builtinSettings = activeCapabilityConfig_.value("builtinTools").toObject();
         for (const QJsonValue &value : requestBodyObject.value("tools").toArray()) {
             const QJsonObject item = value.toObject();
             const QString name = activeProvider_.kind == "anthropic" ? item.value("name").toString()
                 : item.value("function").toObject().value("name").toString();
-            if (builtinSettings.value(name).toBool(true) && (!restricted || assigned.contains(name))) allowed.append(value);
+            if (assigned.contains(name)) allowed.append(value);
         }
         requestBodyObject.insert("tools", allowed);
     }
@@ -1109,11 +1135,14 @@ void Workbench::handleResponse(const ModelResponse &response) {
         activeRouteRecorded_ = true;
         store_.appendEvent(activeTurnId_, "execution_flow.node",
                            {{"nodeId", "route"}, {"status", "completed"},
-                            {"branch", response.calls.isEmpty() ? "answer" : "tool"},
+                            {"branch", response.calls.isEmpty() ? "answer" : response.calls.first().name == "ask_user" ? "ask" : "tool"},
+                            {"phase", "firstAction"},
+                            {"routeId", activeRoute_.value("routeId")},
                             {"agentId", activeAgents_.value(activeAgentIndex_).value("id")}});
     }
     store_.appendEvent(activeTurnId_, "execution_flow.node",
                        {{"nodeId", "model"}, {"status", "completed"}, {"step", steps_},
+                        {"agentId", activeAgents_.value(activeAgentIndex_).value("id")}, {"itemId", activeAssistantItemId_},
                         {"toolCalls", response.calls.size()}});
     if (!activeAgentTools_ && !response.calls.isEmpty()) {
         const QString reason = "当前智能体未启用工具，但模型仍请求了工具调用";
@@ -1147,13 +1176,19 @@ void Workbench::handleResponse(const ModelResponse &response) {
     activeAssistantItemId_.clear();
     emit changed();
     if (response.calls.isEmpty()) {
+        const bool handoff = activeAgentIndex_ + 1 < activeAgents_.size();
+        const QString next = !queuedSteer_.isEmpty() ? "steer" : handoff ? "handoff" : "finish";
         store_.appendEvent(activeTurnId_, "execution_flow.node",
-                           {{"nodeId", "judge"}, {"status", "completed"}, {"branch", "finish"}});
+                           {{"nodeId", "judge"}, {"status", "completed"}, {"branch", next}, {"step", steps_},
+                            {"agentId", activeAgents_.value(activeAgentIndex_).value("id")}});
         if (!queuedSteer_.isEmpty()) { QTimer::singleShot(0, this, [this]() { sendRequest(); }); return; }
         completeActiveAgent("completed", response.content);
         previousAgentOutput_ = response.content;
-        if (activeAgentIndex_ + 1 < activeAgents_.size()) {
+        if (handoff) {
             const int nextIndex = activeAgentIndex_ + 1;
+            store_.appendEvent(activeTurnId_, "workflow.handoff",
+                {{"from", activeAgents_.at(activeAgentIndex_).value("id")}, {"to", activeAgents_.at(nextIndex).value("id")},
+                 {"step", steps_}});
             if (!activateAgent(nextIndex)) { finish(false, error_); return; }
             QTimer::singleShot(0, this, [this]() { sendRequest(); });
             return;
@@ -1173,8 +1208,10 @@ QString Workbench::executeReadTool(const ToolCall &call) const {
     return "错误：未知的只读工具";
 }
 void Workbench::executeConfiguredSource(const ToolCall &call, const QJsonObject &source) {
+    activeSourceCall_ = call;
     const auto complete = [this, call](const QString &result) {
         if (!busy_) return;
+        activeSourceCall_ = {};
         completeTool(call, truncated(result, 30000));
         QTimer::singleShot(0, this, [this]() { processTools(); });
     };
@@ -1521,10 +1558,12 @@ void Workbench::completeTool(const ToolCall &call, const QString &result, const 
         finish(false, error_); return;
     }
     endItem(call.id, call.name == "ask_user" ? "question" : "tool", itemData);
+    const bool blocked = itemData.value("blocked").toBool() || itemData.value("status") == "declined";
     store_.appendEvent(activeTurnId_, "execution_flow.node",
-                       {{"nodeId", call.name == "ask_user" ? "ask" : "execute"},
-                        {"status", itemData.value("status")}, {"tool", call.name}, {"itemId", call.id}});
-    if (call.name.startsWith("source_"))
+                       {{"nodeId", call.name == "ask_user" ? "ask" : blocked ? "tool" : "execute"},
+                        {"status", itemData.value("status")}, {"tool", call.name}, {"itemId", call.id},
+                        {"step", steps_}, {"agentId", meta.value("agent_id")}});
+    if (call.name.startsWith("source_") && !itemData.value("blocked").toBool())
         store_.appendEvent(activeTurnId_, "execution_flow.node",
                            {{"nodeId", call.name}, {"status", itemData.value("status")}, {"itemId", call.id}});
     emit changed();
@@ -1533,43 +1572,56 @@ void Workbench::processTools() {
     if (!busy_ || hasPending() || !waitingConflictPath_.isEmpty()) return;
     if (remainingTools_.isEmpty()) {
         store_.appendEvent(activeTurnId_, "execution_flow.node",
-                           {{"nodeId", "judge"}, {"status", "completed"}, {"branch", "retry"}});
-        store_.appendEvent(activeTurnId_, "execution_flow.node",
-                           {{"nodeId", "retry"}, {"status", "started"}});
+                           {{"nodeId", "judge"}, {"status", "completed"}, {"step", steps_},
+                            {"agentId", activeAgents_.value(activeAgentIndex_).value("id")},
+                            {"branch", queuedSteer_.isEmpty() ? "observe" : "steer"}});
         sendRequest(); return;
     }
     const auto call = remainingTools_.takeFirst();
     const QJsonObject agent = activeAgents_.value(activeAgentIndex_);
-    if (agent.contains("capabilityIds") && !agent.value("capabilityIds").toArray().contains(call.name)) {
-        completeTool(call, "错误：当前智能体未获分配此能力");
-        QTimer::singleShot(0, this, [this]() { processTools(); }); return;
-    }
     store_.appendEvent(activeTurnId_, "execution_flow.node",
                        {{"nodeId", call.name == "ask_user" ? "ask" : "tool"},
-                        {"status", "started"}, {"tool", call.name}, {"itemId", call.id}});
+                        {"status", "started"}, {"tool", call.name}, {"itemId", call.id},
+                        {"agentId", agent.value("id")}, {"step", steps_}});
     const QString type = call.name == "ask_user" ? "question" : "tool";
-    QJsonObject details{{"name", call.name}, {"arguments", call.args}};
-    if (retryToolItemId_ != call.id) beginItem(call.id, type, details);
-    if (!activeCapabilityConfig_.value("builtinTools").toObject().value(call.name).toBool(true)) {
-        completeTool(call, "错误：此内置工具已在能力中心停用");
-        QTimer::singleShot(0, this, [this]() { processTools(); }); return;
-    }
+    QJsonObject details{{"name", call.name}, {"arguments", call.args}, {"step", steps_}};
+    QJsonObject source;
     if (call.name.startsWith("source_")) {
-        store_.appendEvent(activeTurnId_, "execution_flow.node",
-                           {{"nodeId", call.name}, {"status", "started"}, {"itemId", call.id}});
-        QJsonObject source;
         for (const QJsonValue &value : activeCapabilityConfig_.value("sources").toArray()) {
             const QJsonObject candidate = value.toObject();
             if (candidate.value("enabled").toBool()
                 && call.name == "source_" + candidate.value("id").toString()) { source = candidate; break; }
         }
-        if (source.isEmpty()) {
-            completeTool(call, "错误：资料源未配置或已停用");
-            QTimer::singleShot(0, this, [this]() { processTools(); }); return;
+        if (!source.isEmpty()) {
+            details.insert("sourceName", source.value("name"));
+            details.insert("sourceKind", source.value("kind"));
         }
+    }
+    if (retryToolItemId_ != call.id) beginItem(call.id, type, details);
+    if (!agent.value("capabilityIds").toArray().contains(call.name)) {
+        QString reason = "错误：当前智能体未获分配此能力";
+        if (call.name.startsWith("source_") && source.isEmpty()) reason = "错误：资料源未配置或已停用";
+        else if (!activeCapabilityConfig_.value("builtinTools").toObject().value(call.name).toBool(true))
+            reason = "错误：此内置工具已在能力中心停用";
+        completeTool(call, reason, {{"blocked", true}});
+        QTimer::singleShot(0, this, [this]() { processTools(); }); return;
+    }
+    if (!source.isEmpty()) {
+        store_.appendEvent(activeTurnId_, "execution_flow.node",
+                           {{"nodeId", call.name}, {"status", "started"}, {"itemId", call.id}});
         if ((source.value("kind") == "mcp_stdio" || source.value("kind") == "api_http")
             && !source.value("readOnly").toBool()) {
-            pending_ = {"external_source", source.value("name").toString(), {}, {}, {}};
+            const bool mcp = source.value("kind") == "mcp_stdio";
+            const auto endpoint = QUrl(source.value("url").toString()).toString(
+                QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+            const auto target = source.value("name").toString() + " · "
+                + (mcp ? source.value("toolName").toString() : source.value("method").toString("GET") + " " + endpoint);
+            const auto parameters = mcp
+                ? QJsonDocument::fromJson(call.args.value("arguments").toString().toUtf8())
+                : QJsonDocument(QJsonObject{{source.value("queryParam").toString("q"), call.args.value("query")}});
+            const auto preview = parameters.isObject() ? parameters : QJsonDocument(call.args);
+            pending_ = {"external_source", target, {}, {}, QString::fromUtf8(preview.toJson(QJsonDocument::Indented))};
+            pending_.title = mcp ? QStringLiteral("MCP") : QStringLiteral("HTTP API");
             pending_.itemId = call.id;
             pending_.approvalCategory = "external_tool";
             pending_.riskReason = "外部工具或 API 的写入范围无法由本软件静态确认";
@@ -1892,7 +1944,7 @@ bool Workbench::approveForSession() {
 
 bool Workbench::approveForSessionAll() {
     if (!busy_ || unattended_ || !hasPending() || pending_.confirmationTotal > 0
-        || pending_.name == "ask_user"
+        || pending_.name == "ask_user" || pending_.name == "external_source"
         || pending_.name == "model_budget") {
         error_ = "当前没有可授权的待确认操作"; return false;
     }
@@ -1997,7 +2049,7 @@ bool Workbench::approve(bool accepted) {
                 return true;
             }
         }
-        completeTool(call, "错误：已批准的 MCP 资料源配置已失效");
+        completeTool(call, "错误：已批准的外部工具配置已失效");
         QTimer::singleShot(0, this, [this]() { processTools(); });
         return true;
     }
@@ -2287,7 +2339,8 @@ void Workbench::finish(bool success, const QString &reason, const QString &statu
     }
     emit statusChanged(reason); emit turnFinished(success, reason);
     activeTurnId_.clear(); activeTurnPrompt_.clear(); activeSessionId_.clear(); activeAssistantItemId_.clear(); activeCommandItemId_.clear();
-    activeSystemPrompt_.clear(); baseSystemPrompt_.clear(); activeWorkflow_ = {};
+    activeSystemPrompt_.clear(); baseSystemPrompt_.clear(); activeWorkflow_ = {}; activeRoute_ = {};
+    activeCapabilityConfig_ = {}; activeExtraTools_ = {}; activeSourceCall_ = {};
     activeAgents_.clear(); activeAgentProviders_.clear(); activeAgentIndex_ = -1; activeAgentStarted_ = false;
     activeAgentHandoffIndex_ = -1; activeAgentHandoffText_.clear();
     previousAgentOutput_.clear(); activeAgentStartedAt_.clear();
@@ -2307,6 +2360,12 @@ void Workbench::cancel() {
     if (sourceProcess_) {
         auto *running = sourceProcess_; sourceProcess_ = nullptr;
         running->kill(); running->deleteLater();
+    }
+    if (!activeSourceCall_.id.isEmpty()) {
+        const auto call = activeSourceCall_;
+        activeSourceCall_ = {};
+        completeTool(call, "已中断等待外部工具结果，请核实外部操作是否已生效", {{"status", "interrupted"}});
+        if (!busy_) return;
     }
     if (process_) {
         terminateProcessTree();

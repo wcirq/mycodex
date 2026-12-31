@@ -396,6 +396,101 @@ int main(int argc, char **argv) {
                   "Ollama system message matches detail");
     }
 
+    const QString routedSession = core.addSession(projectId, "routed", explorerProvider);
+    const QString routedTask = QStringLiteral("DELIVERY ONLY for this task");
+    QJsonObject draft = twoAgentWorkflow(core.globalWorkflow(), explorerProvider, deliveryProvider);
+    QJsonObject route{{"id", "delivery"}, {"name", "Delivery"}, {"enabled", true}, {"trigger", "chat"},
+                      {"keywords", QJsonArray{"delivery only"}}, {"prompt", "FIRST_BRANCH_INSTRUCTION"},
+                      {"agentIds", QJsonArray{"agent-2"}}};
+    draft.insert("routes", QJsonArray{route});
+    const int previousRequests = requests;
+    const auto draftPreview = core.previewWorkflow(routedTask, "chat", projectId, draft);
+    check(draftPreview.value("routeId") == "delivery" && draftPreview.value("agents").toArray().size() == 1
+              && core.events(routedSession).isEmpty() && requests == previousRequests,
+          "draft preview resolves the branch without creating a turn or calling a model");
+    const auto published = core.saveGlobalWorkflow(draft, draft.value("revision").toInt());
+    const auto preview = core.previewWorkflow(routedTask, "chat", projectId);
+    check(!published.isEmpty() && preview.value("agents") == draftPreview.value("agents"),
+          "published and draft previews select the same agents");
+    finished = false; succeeded = false;
+    check(core.start(routedSession, routedTask), "start routed turn");
+    const QString routedTurn = core.activeTurnId();
+    route.insert("agentIds", QJsonArray{"agent-1"});
+    route.insert("capabilityIds", QJsonArray{"read_file"});
+    route.insert("prompt", "NEXT_BRANCH_INSTRUCTION");
+    draft = published;
+    const QJsonObject scheduledRoute{{"id", "nightly"}, {"name", "Nightly"}, {"trigger", "schedule"},
+                                     {"enabled", true}, {"keywords", QJsonArray{}}, {"agentIds", QJsonArray{"agent-2"}},
+                                     {"prompt", "SCHEDULE_BRANCH_INSTRUCTION"}};
+    draft.insert("routes", QJsonArray{route, scheduledRoute});
+    check(!core.saveGlobalWorkflow(draft, published.value("revision").toInt()).isEmpty(),
+          "publish next branch while the old request is active");
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(finished && succeeded && requests == previousRequests + 1
+              && requestBodies.last().value("model") == "future-delivery-model"
+              && requestBodies.last().value("tools").toArray().isEmpty()
+              && requestBodies.last().value("messages").toArray().first().toObject()
+                     .value("content").toString().contains("FIRST_BRANCH_INSTRUCTION"),
+          "only the selected agent runs, with its own model, tools and frozen branch prompt");
+
+    finished = false; succeeded = false;
+    check(core.start(routedSession, routedTask), "start next turn with updated branch");
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    loop.exec();
+    const auto nextBody = requestBodies.last();
+    const auto nextTools = nextBody.value("tools").toArray();
+    const auto nextSystem = nextBody.value("messages").toArray().first().toObject().value("content").toString();
+    check(finished && succeeded && requests == previousRequests + 2 && nextBody.value("model") == "explorer-model"
+              && nextTools.size() == 1 && nextTools.first().toObject().value("function").toObject().value("name") == "read_file"
+              && nextSystem.contains("NEXT_BRANCH_INSTRUCTION") && !nextSystem.contains("FIRST_BRANCH_INSTRUCTION"),
+          "next turn uses the changed branch, provider and tool allowlist");
+    int startedAgents = 0;
+    bool recordedRoute = false, recordedPath = false, recordedDefinition = false;
+    for (const auto &event : core.events(routedSession, 0, 500, routedTurn)) {
+        if (event.type == "workflow.route") recordedRoute = event.data == preview;
+        if (event.type == "execution_flow.snapshot")
+            recordedDefinition = event.data.value("definition").toObject().value("agentWorkflow") == published;
+        if (event.type == "workflow.snapshot") {
+            const auto path = event.data.value("definition").toObject();
+            const auto nodes = path.value("nodes").toArray();
+            recordedPath = path.value("routeId") == "delivery" && nodes.size() == 3
+                && nodes.at(1).toObject().value("id") == "agent-2" && path.value("edges").toArray().size() == 2;
+        }
+        if (event.type == "agent.started") {
+            ++startedAgents;
+            check(event.data.value("agentId") == "agent-2" && event.data.value("capabilityIds") == QJsonArray{},
+                  "historical agent event records the selected agent and its empty tool set");
+        }
+    }
+    check(recordedRoute && recordedPath && recordedDefinition && startedAgents == 1,
+          "replay retains original preview, executed path and full definition after edits and a later turn");
+
+    wb::Schedule schedule;
+    schedule.name = "nightly";
+    schedule.projectId = projectId;
+    schedule.sourceSessionId = routedSession;
+    schedule.prompt = routedTask;
+    schedule.providerId = explorerProvider;
+    schedule.intervalMinutes = 60;
+    const auto scheduleId = core.addSchedule(schedule);
+    check(!scheduleId.isEmpty(), "create routed schedule");
+    finished = false; succeeded = false;
+    const auto scheduleSession = core.startSchedule(scheduleId, true, true);
+    check(!scheduleSession.isEmpty(), "start routed schedule");
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    loop.exec();
+    bool scheduled = false;
+    for (const auto &event : core.events(scheduleSession)) {
+        if (event.type == "workflow.route")
+            scheduled = event.data.value("trigger") == "schedule" && event.data.value("routeId") == "nightly";
+    }
+    check(finished && succeeded && scheduled && requests == previousRequests + 3
+              && requestBodies.last().value("model") == "future-delivery-model"
+              && requestBodies.last().value("messages").toArray().first().toObject()
+                     .value("content").toString().contains("SCHEDULE_BRANCH_INSTRUCTION"),
+          "scheduled runs dispatch the same text through their own branch and provider");
+
     const QString cancelledSession = core.addSession(projectId, "cancel", explorerProvider);
     check(core.start(cancelledSession, "cancel before response"), "start cancellable turn");
     core.cancel();

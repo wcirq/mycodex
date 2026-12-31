@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     check(QDir().mkpath(temp.path() + "/project"), "workflow project directory");
     const QString data = temp.path() + "/data";
     QString projectId;
+    QJsonObject published;
     {
         wb::Store store;
         check(store.open(data), "open workflow database");
@@ -110,8 +111,67 @@ int main(int argc, char **argv) {
         check(store.workflow(projectId).value("revision").toInt() == 2
                   && wb::orderedAgentNodes(store.workflow(projectId)).size() == 2,
               "workflow persists across restart");
+
+        auto definition = store.workflow(projectId);
+        const QJsonObject scheduled{{"id", "scheduled"}, {"name", "Scheduled audit"}, {"trigger", "schedule"},
+                                    {"enabled", true}, {"keywords", QJsonArray{"audit"}},
+                                    {"agentIds", QJsonArray{"agent-2"}}, {"capabilityIds", QJsonArray{"read_file"}}};
+        const QJsonObject manual{{"id", "manual"}, {"name", "Manual audit"}, {"trigger", "chat"},
+                                 {"enabled", true}, {"keywords", QJsonArray{"audit"}}, {"agentIds", QJsonArray{"agent-1"}}};
+        const QJsonObject disabled{{"id", "disabled"}, {"name", "Disabled"}, {"trigger", "any"},
+                                   {"enabled", false}, {"keywords", QJsonArray{}}};
+        definition.insert("routes", QJsonArray{disabled, scheduled, manual});
+        definition.insert("fallback", QJsonObject{{"name", "Other"}, {"agentIds", QJsonArray{"agent-2", "agent-1"}},
+                                                   {"capabilityIds", QJsonArray{}}});
+        definition.insert("rules", QJsonObject{{"judge", "CHECK_RESULTS_BEFORE_FINISH"}});
+        published = store.saveGlobalWorkflow(definition, 0);
+        check(published.value("revision").toInt() == 1 && published.value("ruleRevision").toInt() == 1
+                  && store.workflow(projectId) == published && store.globalWorkflow() == published,
+              "publishing a workflow atomically installs its branches, agents and node rules");
+        auto invalid = published;
+        invalid.insert("routes", QJsonArray{manual, manual});
+        check(store.saveGlobalWorkflow(invalid, 1).isEmpty(), "reject duplicate route IDs");
+        invalid = published;
+        auto broken = scheduled;
+        broken.insert("agentIds", QJsonArray{"deleted-agent"});
+        invalid.insert("routes", QJsonArray{broken});
+        check(store.saveGlobalWorkflow(invalid, 1).isEmpty(), "reject missing route agent");
+        broken = scheduled;
+        broken.insert("capabilityIds", QJsonArray{"source_missing"});
+        invalid.insert("routes", QJsonArray{broken});
+        check(store.saveGlobalWorkflow(invalid, 1).isEmpty(), "reject missing route source");
+        invalid = published;
+        invalid.insert("ruleRevision", 0);
+        invalid.insert("rules", QJsonObject{{"model", "STALE_RULE"}});
+        invalid.insert("routes", QJsonArray{});
+        check(store.saveGlobalWorkflow(invalid, 1).isEmpty() && store.globalWorkflow() == published,
+              "a stale node-rule revision cannot partially replace branches or rules");
+    }
+    {
+        wb::Store store;
+        check(store.open(data) && store.globalWorkflow() == published && store.workflow(projectId) == published,
+              "global workflow, rules and revisions survive reopening the database");
+        const auto definition = store.globalWorkflow();
+        const auto scheduled = wb::resolveWorkflow(definition, {}, "AUDIT logs", "schedule").preview;
+        const auto manual = wb::resolveWorkflow(definition, {}, "AUDIT logs", "chat").preview;
+        const auto fallback = wb::resolveWorkflow(definition, {}, "something else", "chat").preview;
+        const auto scheduledAgents = scheduled.value("agents").toArray();
+        const auto manualAgents = manual.value("agents").toArray();
+        const auto fallbackAgents = fallback.value("agents").toArray();
+        check(scheduled.value("routeId") == "scheduled" && scheduledAgents.size() == 1
+                  && scheduledAgents.first().toObject().value("id") == "agent-2"
+                  && scheduledAgents.first().toObject().value("capabilityIds") == QJsonArray{"read_file"}
+                  && manual.value("routeId") == "manual" && manualAgents.size() == 1
+                  && manualAgents.first().toObject().value("id") == "agent-1",
+              "chat and schedule select different agents for the same case-insensitive keyword");
+        check(fallback.value("routeId") == "fallback" && fallbackAgents.size() == 2
+                  && fallbackAgents.first().toObject().value("id") == "agent-1"
+                  && fallbackAgents.last().toObject().value("id") == "agent-2"
+                  && fallbackAgents.last().toObject().value("capabilityIds") == QJsonArray{},
+              "disabled catch-all is skipped and fallback preserves workflow order and explicit empty tool list");
         check(store.deleteProject(projectId), "delete workflow project");
         check(store.workflow(projectId).isEmpty(), "workflow removed with project");
+        check(store.globalWorkflow() == published, "deleting a project preserves the global workflow");
     }
     return 0;
 }

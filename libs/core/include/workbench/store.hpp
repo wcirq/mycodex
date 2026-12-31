@@ -103,6 +103,8 @@ public:
     bool attachRunSession(const QString &runId, const QString &sessionId);
     void finishScheduleRun(const QString &runId, const QString &status);
 private:
+    QJsonObject withWorkflowRules(QJsonObject definition) const;
+    QJsonObject writeGeneralFlowRules(const QJsonObject &rules, int expectedRevision);
     bool createSchema();
     bool execSql(const QString &sql) const;
     mutable QString error_;

@@ -30,10 +30,10 @@ void printHelp(QTextStream &out) {
         << "  workbench project path <project-id> <directory>\n"
         << "  workbench project delete <project-id>\n"
         << "  workbench workflow show <global|project-id>\n"
+        << "  workbench workflow preview <global|project-id> <chat|schedule> <prompt>\n"
         << "  workbench workflow save <global|project-id> <json-file>\n"
         << "  workbench capabilities show\n"
         << "  workbench capabilities save <json-file>\n"
-        << "  workbench execution-flow show [project-id]\n"
         << "  workbench sessions <project-id>\n"
         << "  workbench session new <project-id> [title]\n"
         << "  workbench session rename <session-id> <title>\n"
@@ -147,6 +147,19 @@ int main(int argc, char **argv) {
                 global ? QJsonObject{} : QJsonObject{{"projectId", args.first()}}, &ok).toObject();
             if (!ok) return 1;
             out << QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Indented));
+        } else if (action == "preview" && args.size() >= 3) {
+            const QString scope = args.takeFirst();
+            const QString trigger = args.takeFirst();
+            const QString prompt = args.join(' ').trimmed();
+            if (scope.trimmed().isEmpty() || (trigger != "chat" && trigger != "schedule") || prompt.isEmpty()) {
+                out << "用法：workbench workflow preview <global|project-id> <chat|schedule> <prompt>\n";
+                return 2;
+            }
+            QJsonObject params{{"trigger", trigger}, {"prompt", prompt}};
+            if (scope != "global") params.insert("projectId", scope);
+            const auto preview = request(client, out, "previewWorkflow", params, &ok).toObject();
+            if (!ok) return 1;
+            out << QString::fromUtf8(QJsonDocument(preview).toJson(QJsonDocument::Indented));
         } else if (action == "save" && args.size() == 2) {
             QFile file(args.at(1));
             if (!file.open(QIODevice::ReadOnly)) { out << "无法读取工作流文件: " << file.errorString() << "\n"; return 1; }

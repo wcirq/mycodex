@@ -129,6 +129,8 @@ int main(int argc, char **argv) {
     check(!projectId.isEmpty() && !providerId.isEmpty(), "project and provider");
     const QString sessionId = core.addSession(projectId, "source scenarios", providerId);
     check(!sessionId.isEmpty(), "session");
+    const QString pearlQuestion = QStringLiteral("帮我搜下PEARL 虚拟币的信息");
+    QString turnId;
     int revision = 0;
     const auto run = [&](const QString &name, const QJsonObject &source, const QString &expected,
                          bool expectSuccess, int expectedSourceCalls, const QJsonObject &builtinSettings = QJsonObject{}) {
@@ -141,7 +143,8 @@ int main(int argc, char **argv) {
         bool finished = false, success = false;
         const auto connection = QObject::connect(&core, &wb::Workbench::turnFinished, &loop,
             [&](bool okay, const QString &) { finished = true; success = okay; loop.quit(); });
-        check(core.start(sessionId, name + " scenario"), "scenario turn started");
+        check(core.start(sessionId, name == "search" ? pearlQuestion : name + " scenario"), "scenario turn started");
+        turnId = core.activeTurnId();
         QTimer::singleShot(10000, &loop, &QEventLoop::quit);
         loop.exec();
         QObject::disconnect(connection);
@@ -159,9 +162,20 @@ int main(int argc, char **argv) {
         return result;
     };
 
-    const QString search = run("search", {{"id", "search"}, {"kind", "web_search"}, {"name", "Internet search"},
-        {"enabled", true}, {"url", endpoint + "/search?format=rss"}}, "PEARL_SEARCH_FACT", true, 1);
+    const QJsonObject searchSource{{"id", "search"}, {"kind", "web_search"}, {"name", "Internet search"},
+                                   {"enabled", true}, {"url", endpoint + "/search?format=rss"}};
+    const QString search = run("search", searchSource, "PEARL_SEARCH_FACT", true, 1);
     check(search.contains("https://example.org/pearl") && !search.contains("<rss"), "RSS results parsed with source links");
+    bool matchedSearch = false, tracedSearch = false;
+    for (const auto &event : core.events(sessionId, 0, 500, turnId)) {
+        if (event.type == "workflow.route")
+            matchedSearch = event.data.value("routeId") == "knowledge"
+                && event.data.value("reason").toString().contains(QStringLiteral("搜下"));
+        if (event.type == "item.started" && event.data.value("sourceKind") == "web_search")
+            tracedSearch = event.data.value("sourceName") == "Internet search";
+    }
+    check(matchedSearch && tracedSearch && hasTool(firstModelRequest, "source_search"),
+          "PEARL query selects the knowledge branch and traces the web search source");
     run("skill", {{"id", "skill"}, {"kind", "skills"}, {"name", "Skills"},
         {"enabled", true}, {"path", project + "/skills"}}, "SKILL_FACT", true, 0);
     if (gitAvailable)
@@ -197,11 +211,42 @@ int main(int argc, char **argv) {
     workflow.insert("nodes", nodes);
     check(!core.saveGlobalWorkflow(workflow, workflow.value("revision").toInt()).isEmpty(),
           "agent capability assignment saved");
-    run("search", {{"id", "search"}, {"kind", "web_search"}, {"name", "Internet search"},
-        {"enabled", true}, {"url", endpoint + "/search"}},
-        QStringLiteral("当前智能体未获分配此能力"), false, 0);
+    run("search", searchSource, QStringLiteral("当前智能体未获分配此能力"), false, 0);
     check(!hasTool(firstModelRequest, "source_search"),
           "unassigned tool not exposed to model");
+
+    workflow = core.globalWorkflow();
+    nodes = workflow.value("nodes").toArray();
+    auto agent = nodes.at(1).toObject();
+    agent.insert("capabilityIds", QJsonArray{"read_file", "write_file", "source_search"});
+    nodes.replace(1, agent);
+    workflow.insert("nodes", nodes);
+    QJsonObject route{{"id", "lookup"}, {"name", "Lookup"}, {"trigger", "chat"}, {"enabled", true},
+                      {"keywords", QJsonArray{"PEARL"}},
+                      {"capabilityIds", QJsonArray{"read_file", "run_command", "source_search"}}};
+    workflow.insert("routes", QJsonArray{route});
+    workflow = core.saveGlobalWorkflow(workflow, workflow.value("revision").toInt());
+    check(!workflow.isEmpty(), "save overlapping branch and agent tool sets");
+    run("search", searchSource, "PEARL_SEARCH_FACT", true, 1, {{"read_file", false}});
+    const auto preview = core.previewWorkflow(pearlQuestion);
+    const auto agents = preview.value("agents").toArray();
+    check(preview.value("routeId") == "lookup" && agents.size() == 1
+              && agents.first().toObject().value("capabilityIds") == QJsonArray{"source_search"}
+              && firstModelRequest.value("tools").toArray().size() == 1 && hasTool(firstModelRequest, "source_search"),
+          "preview and model expose only tools enabled by the source, branch and agent together");
+    check(core.saveCapabilityConfig({{"sources", QJsonArray{}}}, revision).isEmpty()
+              && core.lastError().contains("source_search") && core.previewWorkflow(pearlQuestion) == preview,
+          "a source used by the workflow cannot be deleted and a failed save preserves the preview");
+    run("search", disabledSearch, QStringLiteral("资料源未配置或已停用"), false, 0);
+    check(!hasTool(firstModelRequest, "source_search") && hasTool(firstModelRequest, "read_file"),
+          "a referenced source can be disabled without removing the workflow assignment");
+    route.insert("capabilityIds", QJsonArray{"read_file"});
+    workflow.insert("routes", QJsonArray{route});
+    check(!core.saveGlobalWorkflow(workflow, workflow.value("revision").toInt()).isEmpty(),
+          "restrict the branch while the agent retains search permission");
+    run("search", searchSource, QStringLiteral("当前智能体未获分配此能力"), false, 0);
+    check(hasTool(firstModelRequest, "read_file") && !hasTool(firstModelRequest, "source_search"),
+          "branch limits apply to advertised tools and block unexpected model calls before network access");
     check(core.setProviderEnabled(providerId, false), "disable model connection");
     check(!core.start(sessionId, "should not start") && core.lastError().contains(QStringLiteral("已启用")),
           "disabled model cannot start another turn");

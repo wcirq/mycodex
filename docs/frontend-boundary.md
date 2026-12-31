@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `workbenchd` | 运行任务、模型与工具、审批、项目与会话、定时规则、SQLite；提供本机 RPC | `workbench_core`、Qt Core/Network/Sql |
 | `workbench` | 终端命令和交互会话：解析输入、显示流式输出与审批、发送 RPC | `workbench_client`、Qt Core/Network |
-| `workbench-desktop` | Qt Widgets 页面：显示会话、流程图和审批卡，发送 RPC | `workbench_client`、Qt Core/Network/Widgets |
+| `workbench-desktop` | Qt Widgets 页面：显示会话、工作流、能力中心和审批卡，发送 RPC | `workbench_client`、Qt Core/Network/Widgets |
 | `workbench-progress` | 单个后台任务的独立进度窗口；关闭只停止查看，不取消任务 | `workbench_client`、Qt Core/Network/Widgets |
 | 浏览器前端（后续） | 浏览器中的页面与交互 | HTTP/WebSocket 网关；不直接访问本地套接字或数据库 |
 
