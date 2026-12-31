@@ -1,4 +1,5 @@
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -97,8 +98,19 @@ int main(int argc, char **argv) {
                 ++sourceCalls;
                 respond(socket, "BINARY_PAYLOAD", "application/octet-stream");
             } else {
-                ++modelCalls;
                 lastModelRequest = QJsonDocument::fromJson(bytes->mid(split + 4, length)).object();
+                const auto system=lastModelRequest.value("messages").toArray().first().toObject().value("content").toString();
+                if (system.contains("工作流的决策节点")) {
+                    check(!lastModelRequest.contains("tools"),"routing has no side-effect tools");
+                    const auto port=scenario=="search" ? "knowledge" : "fallback";
+                    auto reply=QJsonDocument::fromJson(modelAnswer({})).object();
+                    const auto decision=QJsonDocument(QJsonObject{{"port",port},{"reason","按用户目标选定资料来源"}});
+                    reply.insert("choices",QJsonArray{QJsonObject{{"message",QJsonObject{{"role","assistant"},
+                        {"content",QString::fromUtf8(decision.toJson(QJsonDocument::Compact))}}}}});
+                    respond(socket,QJsonDocument(reply).toJson(QJsonDocument::Compact),"application/json");
+                    return;
+                }
+                ++modelCalls;
                 if (modelCalls == 1) firstModelRequest = lastModelRequest;
                 if (modelCalls > 1) { respond(socket, modelAnswer({}), "application/json"); return; }
                 QString tool;
@@ -170,7 +182,7 @@ int main(int argc, char **argv) {
     for (const auto &event : core.events(sessionId, 0, 500, turnId)) {
         if (event.type == "workflow.route")
             matchedSearch = event.data.value("routeId") == "knowledge"
-                && event.data.value("reason").toString().contains(QStringLiteral("搜下"));
+                && event.data.value("reason")=="按用户目标选定资料来源";
         if (event.type == "item.started" && event.data.value("sourceKind") == "web_search")
             tracedSearch = event.data.value("sourceName") == "Internet search";
     }
@@ -215,22 +227,24 @@ int main(int argc, char **argv) {
     check(!hasTool(firstModelRequest, "source_search"),
           "unassigned tool not exposed to model");
 
-    workflow = core.globalWorkflow();
+    const auto oldRevision=core.globalWorkflow().value("revision").toInt();
+    workflow=wb::directWorkflow();
+    workflow.remove("graphVersion");
     nodes = workflow.value("nodes").toArray();
     auto agent = nodes.at(1).toObject();
     agent.insert("capabilityIds", QJsonArray{"read_file", "write_file", "source_search"});
     nodes.replace(1, agent);
     workflow.insert("nodes", nodes);
-    QJsonObject route{{"id", "lookup"}, {"name", "Lookup"}, {"trigger", "chat"}, {"enabled", true},
+    QJsonObject route{{"id", "knowledge"}, {"name", "Lookup"}, {"trigger", "chat"}, {"enabled", true},
                       {"keywords", QJsonArray{"PEARL"}},
                       {"capabilityIds", QJsonArray{"read_file", "run_command", "source_search"}}};
     workflow.insert("routes", QJsonArray{route});
-    workflow = core.saveGlobalWorkflow(workflow, workflow.value("revision").toInt());
+    workflow = core.saveGlobalWorkflow(workflow, oldRevision);
     check(!workflow.isEmpty(), "save overlapping branch and agent tool sets");
     run("search", searchSource, "PEARL_SEARCH_FACT", true, 1, {{"read_file", false}});
     const auto preview = core.previewWorkflow(pearlQuestion);
     const auto agents = preview.value("agents").toArray();
-    check(preview.value("routeId") == "lookup" && agents.size() == 1
+    check(!preview.contains("routeId") && preview.value("requiresDecision").toBool() && agents.size() == 2
               && agents.first().toObject().value("capabilityIds") == QJsonArray{"source_search"}
               && firstModelRequest.value("tools").toArray().size() == 1 && hasTool(firstModelRequest, "source_search"),
           "preview and model expose only tools enabled by the source, branch and agent together");
@@ -240,8 +254,15 @@ int main(int argc, char **argv) {
     run("search", disabledSearch, QStringLiteral("资料源未配置或已停用"), false, 0);
     check(!hasTool(firstModelRequest, "source_search") && hasTool(firstModelRequest, "read_file"),
           "a referenced source can be disabled without removing the workflow assignment");
-    route.insert("capabilityIds", QJsonArray{"read_file"});
-    workflow.insert("routes", QJsonArray{route});
+    nodes = workflow.value("nodes").toArray();
+    for (int i=0; i<nodes.size(); ++i) {
+        auto node=nodes.at(i).toObject();
+        if (node.value("type")=="agent" && node.value("id")==agents.first().toObject().value("id")) {
+            node.insert("capabilityIds",QJsonArray{"read_file"});
+            nodes.replace(i,node);
+        }
+    }
+    workflow.insert("nodes",nodes);
     check(!core.saveGlobalWorkflow(workflow, workflow.value("revision").toInt()).isEmpty(),
           "restrict the branch while the agent retains search permission");
     run("search", searchSource, QStringLiteral("当前智能体未获分配此能力"), false, 0);

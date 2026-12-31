@@ -1,4 +1,5 @@
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -78,7 +79,14 @@ int main(int argc, char **argv) {
             ++requests;
             QByteArray payload;
             const QByteArray requestLine = buffer->left(split).split('\n').first();
-            if (requestLine.contains("/v1/messages"))
+            const auto system=submitted.value("messages").toArray().first().toObject().value("content").toString();
+            if (system.contains("工作流的决策节点")) {
+                check(!submitted.contains("tools"),"decision model has no tools");
+                payload=system.contains("触发方式：schedule")
+                    ? response(R"({\"port\":\"nightly\",\"reason\":\"按定时规则处理\"})")
+                    : response(R"({\"port\":\"delivery\",\"reason\":\"交付用户需要的结果\"})");
+            }
+            else if (requestLine.contains("/v1/messages"))
                 payload = R"({"content":[{"type":"text","text":"anthropic detail"}],"usage":{"input_tokens":7,"output_tokens":3}})";
             else if (requestLine.contains("/api/chat"))
                 payload = R"({"message":{"role":"assistant","content":"ollama detail"},"prompt_eval_count":7,"eval_count":3})";
@@ -115,7 +123,7 @@ int main(int argc, char **argv) {
     check(!projectId.isEmpty() && !explorerProvider.isEmpty() && !deliveryProvider.isEmpty(), "project and providers");
     core.setTemporaryKey(explorerProvider, "TEST_SECRET");
     check(core.setProjectPrompt(projectId, "UNIQUE_PROJECT_RULE_FOR_MODEL_DETAIL"), "project prompt rule");
-    const QJsonObject initial = core.workflow(projectId);
+    const QJsonObject initial = wb::directWorkflow();
     check(initial.value("revision").toInt(-1) == 0, "default workflow revision");
     const QJsonObject saved = core.saveWorkflow(projectId, twoAgentWorkflow(initial, explorerProvider, deliveryProvider), 0);
     check(saved.value("revision").toInt() == 1, "save two-agent workflow");
@@ -397,17 +405,30 @@ int main(int argc, char **argv) {
     }
 
     const QString routedSession = core.addSession(projectId, "routed", explorerProvider);
-    const QString routedTask = QStringLiteral("DELIVERY ONLY for this task");
-    QJsonObject draft = twoAgentWorkflow(core.globalWorkflow(), explorerProvider, deliveryProvider);
-    QJsonObject route{{"id", "delivery"}, {"name", "Delivery"}, {"enabled", true}, {"trigger", "chat"},
-                      {"keywords", QJsonArray{"delivery only"}}, {"prompt", "FIRST_BRANCH_INSTRUCTION"},
-                      {"agentIds", QJsonArray{"agent-2"}}};
-    draft.insert("routes", QJsonArray{route});
+    const QString routedTask = QStringLiteral("请按照刚才的约定把结果给我。");
+    auto draft=wb::directWorkflow();
+    auto nodes=draft.value("nodes").toArray();
+    nodes.replace(1,QJsonObject{{"id","router"},{"type","condition"},{"name","理解请求"},{"x",200},{"y",90},
+                                {"prompt","区分直接交付和定时处理"},{"providerId",explorerProvider}});
+    nodes.insert(2,agentNode("agent-1","探索",explorerProvider,"NEXT_BRANCH_INSTRUCTION",true,350));
+    auto explorer=nodes.at(2).toObject();
+    explorer.insert("capabilityIds",QJsonArray{"read_file"});
+    nodes.replace(2,explorer);
+    nodes.insert(3,agentNode("agent-2","交付",deliveryProvider,"FIRST_BRANCH_INSTRUCTION",false,420));
+    draft.insert("nodes",nodes);
+    QJsonArray edges{
+        QJsonObject{{"from","start"},{"to","router"}},
+        QJsonObject{{"from","router"},{"to","agent-2"},{"port","delivery"},{"label","答复用户"},{"trigger","chat"}},
+        QJsonObject{{"from","router"},{"to","agent-1"},{"port","nightly"},{"label","定时处理"},{"trigger","schedule"}},
+        QJsonObject{{"from","agent-1"},{"to","end"}},QJsonObject{{"from","agent-2"},{"to","end"}}};
+    draft.insert("edges",edges);
     const int previousRequests = requests;
     const auto draftPreview = core.previewWorkflow(routedTask, "chat", projectId, draft);
-    check(draftPreview.value("routeId") == "delivery" && draftPreview.value("agents").toArray().size() == 1
+    check(!draftPreview.contains("routeId") && draftPreview.value("requiresDecision").toBool()
+              && draftPreview == core.previewWorkflow("不要查资料，请写代码", "chat", projectId, draft)
+              && draftPreview.value("agents").toArray().size() == 2
               && core.events(routedSession).isEmpty() && requests == previousRequests,
-          "draft preview resolves the branch without creating a turn or calling a model");
+          "static preview reports candidates without predicting intent or calling a model");
     const auto published = core.saveGlobalWorkflow(draft, draft.value("revision").toInt());
     const auto preview = core.previewWorkflow(routedTask, "chat", projectId);
     check(!published.isEmpty() && preview.value("agents") == draftPreview.value("agents"),
@@ -415,19 +436,16 @@ int main(int argc, char **argv) {
     finished = false; succeeded = false;
     check(core.start(routedSession, routedTask), "start routed turn");
     const QString routedTurn = core.activeTurnId();
-    route.insert("agentIds", QJsonArray{"agent-1"});
-    route.insert("capabilityIds", QJsonArray{"read_file"});
-    route.insert("prompt", "NEXT_BRANCH_INSTRUCTION");
     draft = published;
-    const QJsonObject scheduledRoute{{"id", "nightly"}, {"name", "Nightly"}, {"trigger", "schedule"},
-                                     {"enabled", true}, {"keywords", QJsonArray{}}, {"agentIds", QJsonArray{"agent-2"}},
-                                     {"prompt", "SCHEDULE_BRANCH_INSTRUCTION"}};
-    draft.insert("routes", QJsonArray{route, scheduledRoute});
+    auto manual=edges.at(1).toObject(), nightly=edges.at(2).toObject();
+    manual.insert("to","agent-1"); nightly.insert("to","agent-2");
+    edges.replace(1,manual);edges.replace(2,nightly);
+    draft.insert("edges",edges);
     check(!core.saveGlobalWorkflow(draft, published.value("revision").toInt()).isEmpty(),
           "publish next branch while the old request is active");
     QTimer::singleShot(10000, &loop, &QEventLoop::quit);
     loop.exec();
-    check(finished && succeeded && requests == previousRequests + 1
+    check(finished && succeeded && requests == previousRequests + 2
               && requestBodies.last().value("model") == "future-delivery-model"
               && requestBodies.last().value("tools").toArray().isEmpty()
               && requestBodies.last().value("messages").toArray().first().toObject()
@@ -441,23 +459,23 @@ int main(int argc, char **argv) {
     const auto nextBody = requestBodies.last();
     const auto nextTools = nextBody.value("tools").toArray();
     const auto nextSystem = nextBody.value("messages").toArray().first().toObject().value("content").toString();
-    check(finished && succeeded && requests == previousRequests + 2 && nextBody.value("model") == "explorer-model"
+    check(finished && succeeded && requests == previousRequests + 4 && nextBody.value("model") == "explorer-model"
               && nextTools.size() == 1 && nextTools.first().toObject().value("function").toObject().value("name") == "read_file"
               && nextSystem.contains("NEXT_BRANCH_INSTRUCTION") && !nextSystem.contains("FIRST_BRANCH_INSTRUCTION"),
           "next turn uses the changed branch, provider and tool allowlist");
     int startedAgents = 0;
     bool recordedRoute = false, recordedPath = false, recordedDefinition = false;
     for (const auto &event : core.events(routedSession, 0, 500, routedTurn)) {
-        if (event.type == "workflow.route") recordedRoute = event.data == preview;
+        if (event.type=="workflow.route") recordedRoute=event.data.value("routeId")=="delivery"
+            && event.data.value("reason")=="交付用户需要的结果" && event.data.value("to")=="agent-2";
         if (event.type == "execution_flow.snapshot")
             recordedDefinition = event.data.value("definition").toObject().value("agentWorkflow") == published;
         if (event.type == "workflow.snapshot") {
             const auto path = event.data.value("definition").toObject();
             const auto nodes = path.value("nodes").toArray();
-            recordedPath = path.value("routeId") == "delivery" && nodes.size() == 3
-                && nodes.at(1).toObject().value("id") == "agent-2" && path.value("edges").toArray().size() == 2;
+            recordedPath=nodes.size()==5 && path.value("edges").toArray().at(1).toObject().value("to")=="agent-2";
         }
-        if (event.type == "agent.started") {
+        if (event.type == "agent.started" && event.data.value("nodeType")=="agent") {
             ++startedAgents;
             check(event.data.value("agentId") == "agent-2" && event.data.value("capabilityIds") == QJsonArray{},
                   "historical agent event records the selected agent and its empty tool set");
@@ -485,10 +503,10 @@ int main(int argc, char **argv) {
         if (event.type == "workflow.route")
             scheduled = event.data.value("trigger") == "schedule" && event.data.value("routeId") == "nightly";
     }
-    check(finished && succeeded && scheduled && requests == previousRequests + 3
+    check(finished && succeeded && scheduled && requests == previousRequests + 6
               && requestBodies.last().value("model") == "future-delivery-model"
               && requestBodies.last().value("messages").toArray().first().toObject()
-                     .value("content").toString().contains("SCHEDULE_BRANCH_INSTRUCTION"),
+                     .value("content").toString().contains("FIRST_BRANCH_INSTRUCTION"),
           "scheduled runs dispatch the same text through their own branch and provider");
 
     const QString cancelledSession = core.addSession(projectId, "cancel", explorerProvider);

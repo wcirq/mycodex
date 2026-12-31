@@ -27,8 +27,10 @@ int main(int argc, char **argv) {
     const auto defaultWorkflowReply = client.call("getWorkflow", {{"projectId", projectId}});
     check(defaultWorkflowReply.value("ok").toBool(), "get default workflow rpc");
     QJsonObject workflow = defaultWorkflowReply.value("result").toObject();
-    check(workflow.value("revision").toInt(-1) == 0 && workflow.value("nodes").toArray().size() == 3,
-          "default workflow shape");
+    check(workflow.value("revision").toInt(-1) == 0 && workflow.value("graphVersion")==2
+          && workflow.value("nodes").toArray().at(1).toObject().value("type")=="condition",
+          "default workflow starts with a model decision");
+    workflow = client.call("getDefaultWorkflow",{{"preset","direct"}}).value("result").toObject();
     QJsonArray workflowNodes = workflow.value("nodes").toArray();
     QJsonObject agent = workflowNodes.at(1).toObject();
     agent.insert("name", "审查智能体");

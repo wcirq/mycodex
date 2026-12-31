@@ -68,6 +68,7 @@ public:
     QString branchSession(const QString &sessionId, const QString &title = {}, qint64 throughMessageId = 0);
     QVector<Message> messages(const QString &sessionId) const;
     qint64 appendMessage(const QString &sessionId, const QString &role, const QString &content, const QJsonObject &meta);
+    bool publishWorkflowAnswer(const QString &sessionId, qint64 id);
     QString beginTurn(const QString &sessionId, const QString &prompt);
     bool finishTurn(const QString &turnId, const QString &status, const QString &reason);
     QVector<TurnRecord> turns(const QString &sessionId) const;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <workbench/store.hpp>
+#include <workbench/workflow_run.hpp>
 #include <workbench/types.hpp>
 #include <QJsonArray>
 
@@ -42,6 +43,7 @@ public:
     QJsonObject workflow(const QString &projectId) const;
     QJsonObject saveWorkflow(const QString &projectId, const QJsonObject &definition, int expectedRevision);
     QJsonObject globalWorkflow() const;
+    QString testWorkflowDecision(const QJsonObject &params);
     QJsonObject previewWorkflow(const QString &prompt, const QString &trigger = QStringLiteral("chat"),
                                 const QString &projectId = {}, const QJsonObject &draft = {},
                                 const QString &inspectRouteId = {}) const;
@@ -137,6 +139,8 @@ signals:
     void outputDelta(const QString &sessionId, const QString &text);
     void toolOutputDelta(const QString &sessionId, const QString &text);
     void turnStarted(const QString &sessionId, const QString &turnId);
+    void workflowRoute(const QString &sessionId,const QString &turnId,const QJsonObject &route);
+    void workflowDecisionTest(const QJsonObject &result);
     void turnCompleted(const QString &sessionId, const QString &turnId, const QString &status, const QString &reason);
     void itemStarted(const QString &sessionId, const QString &turnId, const QString &itemId,
                      const QString &type, const QJsonObject &data);
@@ -158,6 +162,11 @@ private:
     void recordGate(const QString &phase, const Pending &proposal, const QString &status,
                     const QString &scope);
     bool activateAgent(int index);
+    bool prepareVisit(QString nodeId);
+    void runVisit();
+    void followEdge(const QJsonObject &choice, bool forced=false);
+    void handleDecision(const ModelResponse &response);
+    bool isDecision() const;
     QString promptForAgent(int index) const;
     void completeActiveAgent(const QString &status, const QString &output = {}, const QString &reason = {});
     void finish(bool success, const QString &reason, const QString &status = {});
@@ -192,6 +201,14 @@ private:
     QString activeSystemPrompt_;
     Provider activeProvider_;
     QJsonObject activeWorkflow_;
+    WorkflowRun run_;
+    QJsonObject plan_;
+    QHash<QString,Provider> frozenProviders_;
+    QJsonArray initialSkips_;
+    QSet<QString> requiredModalities_;
+    QString previousAgentName_;
+    qint64 candidateAnswer_ = 0;
+    int pendingDecisionTests_ = 0;
     QJsonObject activeRoute_;
     QJsonObject activeCapabilityConfig_;
     QJsonArray activeExtraTools_;

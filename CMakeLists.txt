@@ -15,6 +15,9 @@ add_library(workbench_core
     libs/core/src/prompt_builder.cpp
     libs/core/src/credential_store.cpp
     libs/core/src/workflow.cpp
+    libs/core/src/workflow_run.cpp
+    libs/core/src/workflow_execution.cpp
+    libs/core/include/workbench/workflow_run.hpp
     libs/core/src/file_write_coordinator.cpp
     libs/core/src/runtime_layout.cpp
     libs/core/src/history_window.cpp
@@ -95,6 +98,9 @@ if(BUILD_TESTING)
     add_executable(workbench-workflow-store-test tests/workflow_store_test.cpp)
     target_link_libraries(workbench-workflow-store-test PRIVATE workbench_core)
     add_test(NAME workbench-workflow-store COMMAND workbench-workflow-store-test)
+    add_executable(workbench-graph-test tests/workflow_graph_test.cpp)
+    target_link_libraries(workbench-graph-test PRIVATE workbench_core)
+    add_test(NAME workbench-graph COMMAND workbench-graph-test)
     add_executable(workbench-workflow-runtime-test tests/workflow_runtime_test.cpp)
     target_link_libraries(workbench-workflow-runtime-test PRIVATE workbench_core)
     add_test(NAME workbench-workflow-runtime COMMAND workbench-workflow-runtime-test)

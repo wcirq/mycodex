@@ -32,9 +32,10 @@
 | RPC | 参数 | 行为 |
 | --- | --- | --- |
 | `getGlobalWorkflow` | `{}` | 所有项目共享的工作流，未保存时返回默认定义。 |
-| `getDefaultWorkflow` | `{}` 或 `{"preset":"specialists"}` | 返回初始工作流或按当前能力生成的分工模板，不改动已保存的定义。 |
+| `getDefaultWorkflow` | `{preset?}` | `direct` 单智能体、`team` 三步协作、`specialists` 按当前能力分工、`loop` 循环改进。返回草稿，尚未保存。 |
 | `getWorkflow` | `{projectId}` | 当前项目生效的定义，优先使用已保存的全局工作流，其次为旧项目配置，再次为默认定义。 |
-| `previewWorkflow` | `{prompt?,trigger?,projectId?,definition?,inspectRouteId?}` | 优先使用草稿 `definition`，否则按项目或全局配置解析。仅读取配置，不创建回合，不调用模型或工具。 |
+| `previewWorkflow` | `{trigger?,projectId?,definition?}` | 读取并校验草稿或已保存的图，列出候选节点权限。不会发送任务内容或调用模型。 |
+| `testWorkflowDecision` | `{definition,trigger,prompt,nodeId,providerId}` | 异步调用一次模型试判指定的条件或循环节点。返回 `{testId}`，结果由 `workflowDecisionTest` 事件发回。 |
 | `saveGlobalWorkflow` | `{definition,expectedRevision}` | 校验引用及版本，返回新定义。影响所有项目后续回合。 |
 | `saveWorkflow` | `{projectId,definition,expectedRevision}` | 旧版项目接口，仅写项目配置，不能覆盖已保存的全局工作流。 |
 | `getCapabilityConfig` | `{}` | 返回 `revision`、`sources` 和 `builtinTools`。 |
@@ -42,19 +43,30 @@
 
 `providers`、`saveProvider`、`setProviderEnabled`、`deleteProvider` 管理模型连接。`getExecutionFlow`、`getGeneralFlowRules`、`saveGeneralFlowRules` 保留给兼容客户端。编辑器通过 `saveGlobalWorkflow` 一次保存工作流和阶段规则。如果提交了 `definition.rules`，必须同时传回原 `definition.ruleRevision`。版本冲突时重新读取并合并修改。
 
-### 定义与预览
+### 工作流定义
 
-- `nodes` 和 `edges` 规定从开始到结束的 1–8 位智能体顺序。`routes` 按数组顺序匹配首个启用且满足 `trigger`、`keywords` 的分支。触发条件可取 `any`、`chat`、`schedule`。关键词按子串匹配，忽略大小写，任一命中即可，空数组只检查触发方式。没有匹配时使用 `fallback`。
-- 分支省略 `agentIds` 时使用全部启用的智能体，指定时按工作流顺序筛选。每个启用分支和兜底分支都须有可用智能体。分支与智能体的 `capabilityIds` 和已启用能力取交集。省略为继承，空数组为不授予工具。智能体 `tools=false` 关闭工具。外部能力按 `source_<id>` 引用，内置工具按工具名引用。
-- 预览时 `trigger` 使用 `chat` 或 `schedule`，默认 `chat`。正常匹配必须提供非空 `prompt`。传入 `inspectRouteId` 可直接查看指定分支或 `fallback`，返回 `inspecting=true`，此时不检查示例是否命中。
+版本 2 使用 `graphVersion: 2`、`nodes` 和 `edges`。每个节点都有唯一的 `id`、`type`、`name` 和画布坐标 `x,y`。每条边都有 `from,to,port`，同一来源的每个输出端口只能连到一个目标，允许不同端口汇合。节点数组顺序和坐标不参与执行。
 
-示例请求参数
+| 节点类型 | 输出 | 约束 |
+| --- | --- | --- |
+| `start` | `next` | 唯一起点，无入边。 |
+| `agent` | `next` | `providerId` 为空时继承会话模型。可设置 `enabled,prompt,tools,capabilityIds`，停用节点沿下一条线跳过。 |
+| `condition` | 至少两个不同的 `port` | `label` 填自然语言条件，`enabled` 默认开启，`trigger` 可为 `any,chat,schedule`。按触发方式过滤后，由模型从可用出口中选择一个。 |
+| `loop` | `body`、`exit` | `prompt` 填继续条件。每轮此节点的 `body` 累计最多进入 `maxIterations` 次，取值为 1 至 1000 的整数。达到上限沿 `exit` 继续，不再调用判断模型。 |
+| `end` | 无 | 唯一终点，发布最后一次智能体答复。 |
 
-```json
-{"prompt":"帮我搜下 PEARL 虚拟币的信息","trigger":"chat"}
-```
+`start` 和 `agent` 省略端口时按 `next` 处理。条件和循环节点也可指定 `providerId`，禁止调用工具。所有节点须从开始可达，所有可执行的结束路径须有启用的智能体。去掉循环的 `body` 连线后不能有环。循环体必须经过启用的智能体并能回到对应循环节点。
 
-`previewWorkflow` 返回 `routeId,routeName,reason,trigger,revision,ruleRevision,capabilityRevision,agents`。默认示例命中 `knowledge`。每个智能体包含 `id,name,providerId,capabilityIds,sourceNames,mayRequireApproval`。`providerId` 为空表示沿用当前模型。`sourceNames` 将外部工具标识映射到显示名称。`mayRequireApproval` 说明是否存在可能需要审批的工具，实际审批取决于具体调用。返回的能力仅代表允许调用的范围。
+工具可用范围是已启用的能力与当前智能体 `capabilityIds` 的交集。省略列表时继承全部，空数组或 `tools=false` 时关闭工具。外部能力使用 `source_<id>`，内置工具使用工具名。旧定义会在读取时转换为节点和连线。请勿在版本 2 定义中混入旧的 `routes` 或 `fallback`。
+
+### 静态校验和模型试判
+
+客户端可从 `initialize` 返回的 `capabilities` 检查版本。`workflowGraphV2` 表示支持可执行的节点和连线，`workflowDecisionTestV1` 表示支持单节点模型试判。连接较早的后端时，请先升级后端，再编辑新版工作流。
+
+- `previewWorkflow` 优先采用传入的 `definition`，未提供时按项目或全局读取。返回 `graphVersion,trigger,agents,requiresDecision,reason,revision,ruleRevision,capabilityRevision`。每位候选智能体包含 `id,name,providerId,capabilityIds,sourceNames,mayRequireApproval`。结果描述已配置的候选项，不代表实际访问顺序。不会判断用户意图。
+- `testWorkflowDecision` 使用调用方传入的 `providerId` 和 `prompt` 示例，以及草稿中的节点指引、可选出口、目标职责与可用工具名称。触发方式取 `chat` 或 `schedule`。不发送项目历史或附件，不创建回合，不调用工具。服务商可能计费。
+- 客户端按 `testId` 关联异步的 `workflowDecisionTest` 事件。检查 `ok,error`，成功时读取 `port,label,reason,to`，用量字段为 `inputTokens,outputTokens`。草稿或示例变更后应忽略旧结果。
+- 模型须返回单个 JSON 对象，例如 `{"port":"knowledge","reason":"用户要求查证公开资料"}`。出口必须属于当前节点且可用。无效端口、非 JSON 输出或调用工具均会使此次判断失败，后端不会自行猜测出口。
 
 ## 会话与流
 
@@ -76,15 +88,19 @@
 
 | 事件 | 记录内容 |
 | --- | --- |
-| `turn.started` | `routeId,routeName,routeReason`、用户输入、模型等。 |
-| `workflow.snapshot` | `definition` 为本轮选出的路径，附 `revision`。 |
+| `turn.started` | 本轮输入、初始模型等。首次判断尚未发生，不应据此推断最终路径。 |
+| `workflow.snapshot` | `definition` 包含本轮的图和生效的工具权限，附 `revision`。 |
 | `execution_flow.snapshot` / `capability.snapshot` | 前者的 `definition.agentWorkflow` 存完整工作流，后者的 `config` 存本轮能力配置。 |
-| `workflow.route` | 与预览一致的匹配结果，包括命中原因和每位智能体当时可用的能力。 |
+| `workflow.transition` | 每次经过的连线及 `nodeId,agentId,nodeType,visit,from,port,to,forced`。循环另有 `iteration,maxIterations`。`forced=true` 表示达到上限后沿退出线继续。 |
+| `workflow.route` | 条件或循环选择的 `routeId,routeName,reason,nodeId,to,trigger`，及当次指向的智能体和配置版本。单轮可能出现多次。 |
+| `workflow.skipped` / `workflow.end` | 记录跳过的停用节点或到达终点时发布的答复 ID。 |
 | `execution_flow.node` / `agent.started` / `agent.completed` / `agent.failed` | 阶段和智能体实际运行状态，工具事项以 `agentId` 关联。 |
 | `workflow.handoff` | 智能体交接的 `from,to,step`。 |
 | `turn.completed` | 本轮终态。 |
 
-智能体内部图从同一轮持久事件还原：`item.started` / `item.completed` 的 `type=assistant` 对应一次实际模型请求，开始项记录模型连接、模型名和步数，完成项记录状态、耗时及服务端返回的 token 用量；`type=tool` / `question` 对应工具执行或提问。`gate.requested` / `gate.resolved` 以相同 `itemId` 关联写入、命令的审批或用户提问，记录等待、批准、拒绝、回答及中断状态，不存储隐藏推理或 API 密钥。旧历史缺少这些新字段时，只按已有事项事件展示。
+同一节点可能多次出现。`nodeId` 始终标识原节点，`visit` 是访问序号。第一次的 `agentId` 为原 ID，之后为 `nodeId@2`、`nodeId@3` 等。应按访问实例而非静态节点合并事件。
+
+智能体内部图从同一轮持久事件还原。`item.started` / `item.completed` 的 `type=assistant` 对应一次实际模型请求，开始项记录模型连接、模型名和步数，完成项记录状态、耗时及服务端返回的 token 用量；`type=tool` / `question` 对应工具执行或提问。`gate.requested` / `gate.resolved` 以相同 `itemId` 关联写入、命令的审批或用户提问，记录等待、批准、拒绝、回答及中断状态，不存储隐藏推理或 API 密钥。旧历史缺少这些新字段时，只按已有事项事件展示。
 
 待审批的 `pending` / `active.pending` 及推送事件包含操作 `name`、目标 `target`、`itemId`、执行智能体 `agentName`；`agentName` 只是归属标识，审批对象是具体文件或命令。`approvalCategory`、`riskReason`、`approvalScopeHint` 和 `requiresExplicitApproval` 说明为什么暂停以及可选择的授权范围。文件操作还包含 `absoluteTarget`、`isNewFile`、前后文本，命令操作包含 `command`、`shell`、`timeoutMs` 和工作目录。`start_background_job` 另含 `title`，批准后立即返回任务 ID，作业继续运行。桌面端应按 `name` 判断操作种类，不能用 `newContent` 字段是否存在判断，因为所有待审批对象都有该字段。
 

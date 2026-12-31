@@ -3,6 +3,8 @@
 #include "../apps/desktop/workflow_editor.hpp"
 #include "../apps/desktop/workflow_designer.hpp"
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QDialogButtonBox>
 #include "../apps/desktop/theme.hpp"
 
 #include <QApplication>
@@ -262,6 +264,17 @@ int main(int argc, char **argv) {
             if (buffer->size() < split + 4 + length) return;
             socket->setProperty("answered", true);
             const QByteArray requestBody = buffer->mid(split + 4, length);
+            if (requestBody.contains("PEARL") && requestBody.contains("knowledge")) {
+                check(!QJsonDocument::fromJson(requestBody).object().contains("tools"),
+                      "model trial cannot call tools");
+                const auto decision=QJsonDocument(QJsonObject{{"port","knowledge"},{"reason","用户想核实公开资料"}}).toJson(QJsonDocument::Compact);
+                const QJsonObject msg{{"role","assistant"},{"content",QString::fromUtf8(decision)}};
+                const auto result=QJsonDocument(QJsonObject{{"choices",QJsonArray{QJsonObject{{"message",msg}}}}}).toJson(QJsonDocument::Compact);
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                              +QByteArray::number(result.size())+"\r\n\r\n"+result);
+                socket->disconnectFromHost();
+                return;
+            }
             submittedRequests.push_back(QJsonDocument::fromJson(requestBody).object());
             ++requests;
             const bool progressCase = requestBody.contains("PROGRESS_UI_CASE");
@@ -408,9 +421,8 @@ int main(int argc, char **argv) {
     auto *save = editor->findChild<QPushButton *>("saveWorkflowButton");
     auto *summary = editor->findChild<QLabel *>("workflowSummary");
     check(canvas && add && save && summary, "workflow editing controls available");
-    check(flowCards(canvas, "route").size() == 4 && flowCardById(canvas, "judge")
-          && flowCardById(canvas, "model") && flowCardById(canvas, "approval")
-          && flowCards(canvas, "agent").size() == 1, "branches, agents and loop on one canvas");
+    check(flowCards(canvas,"condition").size()==1 && flowCardById(canvas,"intent")
+          && flowCards(canvas,"agent").size()==4,"editable default graph contains the actual decision and four roles");
     auto *configureCapabilities = editor->findChild<QPushButton *>("configureCapabilitiesButton");
     check(configureCapabilities, "workflow exposes source configuration");
     bool sawCapabilityDialog = false;
@@ -424,24 +436,46 @@ int main(int argc, char **argv) {
     check(sawCapabilityDialog, "source editor opens from workflow");
     ThemeManager::instance().setMode(ThemeMode::Light);
     app.processEvents();
-    const QColor lightCard = cardFillSample(canvas, flowCardById(canvas,"route:knowledge"));
+    const QColor lightCard = cardFillSample(canvas, flowCardById(canvas,"researcher"));
     ThemeManager::instance().setMode(ThemeMode::Dark);
     app.processEvents();
-    const QColor darkCard = cardFillSample(canvas, flowCardById(canvas,"route:knowledge"));
+    const QColor darkCard = cardFillSample(canvas, flowCardById(canvas,"researcher"));
     check(lightCard.lightness() > darkCard.lightness() + 60,
           "workflow cards change to a readable light palette and back to dark");
     editor->previewInput(QStringLiteral("帮我搜下 PEARL 虚拟币的信息"));
     app.processEvents();
-    check(summary->text().contains("知识检索") && summary->text().contains("搜下") && !save->isEnabled(),
-          "preview matches user request without modifying workflow");
+    check(summary->text().contains("模型") && requests==0 && !save->isEnabled(),
+          "typing a sample leaves actual model decisions for explicit execution");
     const auto designShot = qEnvironmentVariable("WORKBENCH_DESIGN_SCREENSHOT");
+    QTimer::singleShot(0,editor,[&] {
+        auto *dialog=QApplication::activeModalWidget();
+        auto *choice=dialog->findChild<QComboBox *>("trialProvider");
+        check(choice && choice->findData(providerId)>=0,"trial offers the configured model");
+        choice->setCurrentIndex(choice->findData(providerId));
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    editor->findChild<QPushButton *>("previewWorkflowButton")->click();
+    check(waitUntil([&]{return summary->text().contains("用户想核实公开资料");}) &&
+              summary->text().contains("资料助手") && requests==0,
+          "explicit model trial selects the connected target without running it");
     if (!designShot.isEmpty()) check(editor->grab().save(designShot), "save workflow designer screenshot");
-    canvas->scene()->clearSelection();
-    flowCardById(canvas,"judge")->setSelected(true);
+    const auto confirmTemplate = [] {
+        auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(confirm, "template replacement requires confirmation");
+        confirm->button(QMessageBox::Yes)->click();
+    };
+    QTimer::singleShot(0,editor,confirmTemplate);
+    editor->findChild<QPushButton *>("directTemplateButton")->click();
+    editor->findChild<QPushButton *>("workflowRulesButton")->click();
     check(waitUntil([&]{return editor->findChild<QPlainTextEdit *>("workflowRule") != nullptr;}),
           "judge rule can be edited from the same canvas");
+    auto *stage=editor->findChild<QComboBox *>("workflowStage");
+    stage->setCurrentIndex(stage->findData("judge"));
     editor->findChild<QPlainTextEdit *>("workflowRule")->setPlainText(
         QStringLiteral("测试通用结束条件：根据实际结果决定是否继续"));
+    canvas->scene()->clearSelection();
+    flowCardById(canvas,"agent-1")->setSelected(true);
+    app.processEvents();
     add->click();
     app.processEvents();
     mark("agent added");
@@ -836,35 +870,59 @@ int main(int argc, char **argv) {
     auto *templateSave = templateEditor->findChild<QPushButton *>("saveWorkflowButton");
     check(templateCanvas && templateButton && templateButton->isVisible() && templateSave,
           "template action available on unified workflow");
-    const auto confirmTemplate = [] {
-        auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-        check(confirm, "template replacement requires confirmation");
-        confirm->button(QMessageBox::Yes)->click();
-    };
     auto *specialists=templateEditor->findChild<QPushButton *>("specialistTemplateButton");
     check(specialists,"specialist preset available");
     QTimer::singleShot(0,templateEditor,confirmTemplate);
     specialists->click();
     templateEditor->previewInput("帮我搜下 PEARL 虚拟币的信息");
     app.processEvents();
-    const auto *tools=templateEditor->findChild<QLabel *>("effectiveTools");
-    check(flowCards(templateCanvas,"agent").size()==1 && flowCardById(templateCanvas,"agent:researcher")
-              && tools && tools->text().contains("联网搜索") && !tools->text().contains("运行命令")
-              && !tools->text().contains("写入文件"),"research specialist uses search without write or shell");
-    if (!designShot.isEmpty()) check(templateEditor->grab().save(designShot),"save specialist workflow preview");
-    templateEditor->previewInput("每天备份文件",true);
-    check(flowCardById(templateCanvas,"agent:operator"),"scheduled backup reaches operator");
-    templateEditor->previewInput("重构代码");
-    check(flowCardById(templateCanvas,"agent:developer"),"code request reaches developer");
-    templateEditor->previewInput("你好");
-    check(flowCardById(templateCanvas,"agent:general"),"fallback reaches generalist");
+    check(flowCards(templateCanvas,"agent").size()==4 && flowCardById(templateCanvas,"researcher")
+              && flowCardById(templateCanvas,"operator") && flowCardById(templateCanvas,"developer")
+              && flowCardById(templateCanvas,"general"),"all four candidate roles share one graph");
+    const auto drag=[&](QPoint from, QPoint to) {
+        auto *viewport=templateCanvas->viewport();
+        const auto send=[&](QEvent::Type type,QPoint local,Qt::MouseButton changed,Qt::MouseButtons buttons) {
+            QMouseEvent mouse(type,local,viewport->mapToGlobal(local),changed,buttons,Qt::NoModifier);
+            QApplication::sendEvent(viewport,&mouse);
+        };
+        send(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);
+        send(QEvent::MouseMove,(from+to)/2,Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);
+        app.processEvents();
+    };
+    const auto center=[&](const QString &id) {
+        return templateCanvas->mapFromScene(flowCardById(templateCanvas,id)->sceneBoundingRect().center());
+    };
+    const auto original=flowCardById(templateCanvas,"researcher")->pos();
+    drag(center("researcher"),center("researcher")+QPoint(16,14));
+    check(waitUntil([&]{return flowCardById(templateCanvas,"researcher")->pos()!=original;}),
+          "dragging a card changes the node position");
+    QGraphicsItem *port=nullptr;
+    for (auto *item:templateCanvas->scene()->items())
+        if (item->data(1)=="output" && item->data(0)=="intent" && item->data(2)=="knowledge") port=item;
+    check(port,"condition has real output handles");
+    drag(templateCanvas->mapFromScene(port->scenePos()),center("developer"));
+    auto pointsTo=[&](const QString &to) {
+        for (auto *item:templateCanvas->scene()->items())
+            if (item->data(0)=="edge:intent:knowledge") return item->data(3)==to;
+        return false;
+    };
+    check(waitUntil([&]{return pointsTo("developer") && !templateSave->isEnabled();}),
+          "dragging an existing edge reconnects it and invalidates an orphan branch");
+    templateEditor->findChild<QPushButton *>("undoWorkflowButton")->click();
+    check(waitUntil([&]{return pointsTo("researcher") && templateSave->isEnabled();}),"undo restores valid connections");
+    QTimer::singleShot(0,templateEditor,confirmTemplate);
+    templateEditor->findChild<QPushButton *>("loopTemplateButton")->click();
+    check(flowCardById(templateCanvas,"review") && flowCardById(templateCanvas,"improve")
+        && templateSave->isEnabled(),"loop template has connected body and exit");
+    if (!designShot.isEmpty()) check(templateEditor->grab().save(designShot+".loop.png"),"save loop preview");
     QTimer::singleShot(0,templateEditor,confirmTemplate);
     templateButton->click();
     app.processEvents();
-    check(flowCards(templateCanvas,"agent").size() == 3 && templateSave->isEnabled()
-              && flowCardById(templateCanvas,"model") && flowCardById(templateCanvas,"tool")
-              && flowCardById(templateCanvas,"approval") && flowCardById(templateCanvas,"finish"),
-          "template displays the selected agent loop and its branches on the same canvas");
+    check(flowCards(templateCanvas,"agent").size()==3 && templateSave->isEnabled()
+          && flowCardById(templateCanvas,"plan") && flowCardById(templateCanvas,"implement")
+          && flowCardById(templateCanvas,"verify"),"team preset creates the three executable nodes");
     templateSave->click();
     app.processEvents();
     const QJsonObject templateReadBack = backend.call("getGlobalWorkflow").value("result").toObject();

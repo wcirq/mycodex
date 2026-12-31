@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QSocketNotifier>
 #include <QTextStream>
@@ -57,8 +58,9 @@ Fullscreen::Fullscreen(RpcClient &client) : client_(client) {
         if (!eventSession.isEmpty() && eventSession != sessionId_) return;
         if (name == "turnStarted") {
             turnId_ = data.value("turnId").toString(); active_ = true; live_.clear();
-            if (!data.value("routeName").toString().isEmpty())
-                status_ = QStringLiteral("工作流 · %1 · %2").arg(data.value("routeName").toString(), data.value("routeReason").toString());
+            status_ = "正在运行工作流";
+        } else if (name == "workflowRoute") {
+            status_ = QString("工作流 · %1 · %2").arg(data.value("routeName").toString(), data.value("reason").toString());
         } else if (name == "assistantDelta") {
             live_ += data.value("text").toString();
             if (live_.size() > 16000) live_ = live_.right(16000);
@@ -204,7 +206,8 @@ QString Fullscreen::fit(const QString &value, int width) const {
         if (ch == '\n' || ch == '\r' || ch == QChar::Null) break;
         const int span = ch.unicode() >= 0x1100 ? 2 : 1;
         if (used + span > width) break;
-        result += ch; used += span;
+        result += ch.category() == QChar::Other_Control ? QChar(' ') : ch;
+        used += span;
     }
     return result + QString(qMax(0, width - used), ' ');
 }
@@ -268,55 +271,105 @@ void Fullscreen::refreshActive() {
     dirty_ = true;
 }
 
-void Fullscreen::showWorkflow(const QString &example) {
-    QJsonObject params;
-    if (!projectId_.isEmpty()) params.insert("projectId", projectId_);
-    const bool preview = !example.isEmpty();
-    if (preview) {
-        params.insert("prompt", example);
-        params.insert("trigger", "chat");
-    }
-    const auto reply = client_.call(preview ? "previewWorkflow" : projectId_.isEmpty() ? "getGlobalWorkflow" : "getWorkflow", params);
-    if (!reply.value("ok").toBool()) { status_ = reply.value("error").toString(); return; }
-    const auto flow = reply.value("result").toObject();
+void Fullscreen::showWorkflow(const QString &mode) {
     const int width = qMax(60, terminalWidth());
     auto append = [&](const QString &text) {
         for (const auto &line : wrapLines(text, width - qMin(28, width / 3) - 3)) conversation_ << line;
     };
     scroll_ = 0;
-    append(QStringLiteral("工作流 · 版本 %1 · 规则版本 %2").arg(flow.value("revision").toInt()).arg(flow.value("ruleRevision").toInt()));
-    if (preview) {
-        append(QStringLiteral("对话预览 · ") + example);
-        append(QStringLiteral("分支 · %1 · %2").arg(flow.value("routeName").toString(), flow.value("reason").toString()));
-        int index = 0;
+    if (mode == "trace") {
+        if (sessionId_.isEmpty()) { status_ = "请先选择一个会话"; return; }
+        const auto turns = client_.call("turns", {{"sessionId",sessionId_}});
+        if (!turns.value("ok").toBool()) { status_ = turns.value("error").toString(); return; }
+        const auto list = turns.value("result").toArray();
+        if (list.isEmpty()) { status_ = "该会话还没有运行记录"; return; }
+        const auto turn = list.last().toObject();
+        const auto id = turn.value("id").toString();
+        append("工作流 · 最近一轮 · " + turn.value("prompt").toString().simplified().left(100));
+        qint64 cursor = 0;
+        constexpr int pageSize = 200;
+        while (true) {
+            const auto response = client_.call("events", {{"sessionId",sessionId_}, {"turnId",id},
+                                                {"afterId",cursor}, {"limit",pageSize}});
+            if (!response.value("ok").toBool()) { status_ = response.value("error").toString(); return; }
+            const auto events = response.value("result").toArray();
+            for (const auto &entry : events) {
+                const auto event = entry.toObject();
+                if (event.value("turnId") != id) continue;
+                const auto type = event.value("type").toString();
+                const auto data = event.value("data").toObject();
+                if (type == "agent.started") {
+                    const auto node = data.value("nodeType").toString();
+                    const QString kind = node == "condition" ? "判断" : node == "loop" ? "循环" : "智能体";
+                    append(QString("%1 · %2 · 第 %3 次").arg(kind, data.value("agentName").toString()).arg(data.value("visit").toInt(1)));
+                } else if (type == "workflow.skipped") {
+                    append("  跳过 · " + data.value("nodeId").toString() + " · " + data.value("reason").toString());
+                } else if (type == "workflow.transition") {
+                    const auto label = data.value("label").toString();
+                    const auto reason = data.value("reason").toString();
+                    append(QString("  %1 → %2  %3").arg(label.isEmpty() ? data.value("port").toString() : label,
+                                               data.value("to").toString(), reason));
+                } else if (type == "item.started" && data.value("type") == "tool") {
+                    append("  工具 · " + data.value("sourceName").toString(data.value("name").toString()));
+                }
+            }
+            if (events.size() < pageSize) break;
+            const auto next = events.last().toObject().value("id").toInteger();
+            if (next <= cursor) break;
+            cursor = next;
+        }
+        append("本轮状态 · " + turn.value("status").toString());
+        status_ = "以上为已记录的步骤 · ↑↓ 滚动";
+        return;
+    }
+    QJsonObject params;
+    if (!projectId_.isEmpty()) params.insert("projectId", projectId_);
+    const bool toolsOnly = !mode.isEmpty();
+    if (toolsOnly) params.insert("trigger","chat");
+    const auto reply = client_.call(toolsOnly ? "previewWorkflow" : projectId_.isEmpty() ? "getGlobalWorkflow" : "getWorkflow", params);
+    if (!reply.value("ok").toBool()) { status_ = reply.value("error").toString(); return; }
+    const auto flow = reply.value("result").toObject();
+    append(QString("工作流 · 版本 %1 · 规则版本 %2").arg(flow.value("revision").toInt()).arg(flow.value("ruleRevision").toInt()));
+    if (toolsOnly) {
+        append("能力检查 · 仅列出各智能体可用工具，发送任务后由模型判断分支");
         for (const auto &entry : flow.value("agents").toArray()) {
             const auto agent = entry.toObject();
             const auto tools = joinedStrings(agent.value("capabilityIds").toArray());
-            append(QStringLiteral("  %1. %2 · %3").arg(++index).arg(agent.value("name").toString(),
-                   tools.isEmpty() ? QStringLiteral("无可用工具") : tools));
+            append(QString("  %1 · %2").arg(agent.value("name").toString(), tools.isEmpty() ? QString("无可用工具") : tools));
         }
-        status_ = QStringLiteral("仅预览分支和可用工具，未调用模型或执行工具 · ↑↓ 滚动");
-    } else {
-        append(QStringLiteral("按顺序匹配首个已启用的分支"));
-        for (const auto &entry : flow.value("routes").toArray()) {
-            const auto route = entry.toObject();
-            const auto trigger = route.value("trigger").toString();
-            const auto words = joinedStrings(route.value("keywords").toArray());
-            append(QStringLiteral("  %1 · %2 · %3 · %4")
-                   .arg(route.value("enabled").toBool() ? QStringLiteral("启用") : QStringLiteral("停用"),
-                        route.value("name").toString(),
-                        trigger == "chat" ? QStringLiteral("对话") : trigger == "schedule" ? QStringLiteral("定时") : QStringLiteral("全部"),
-                        words.isEmpty() ? QStringLiteral("不限关键词") : words));
-        }
-        append(QStringLiteral("默认分支 · ") + flow.value("fallback").toObject().value("name").toString("其他请求"));
-        for (const auto &entry : flow.value("nodes").toArray()) {
-            const auto node = entry.toObject();
-            if (node.value("type") == "agent")
-                append(QStringLiteral("智能体 · %1 · %2").arg(node.value("name").toString(),
-                       node.value("enabled").toBool(true) ? QStringLiteral("启用") : QStringLiteral("停用")));
-        }
-        status_ = QStringLiteral("输入 /flow 帮我搜下 PEARL 预览分支和可用工具 · ↑↓ 滚动");
+        status_ = "未发送示例，未调用模型或工具 · ↑↓ 滚动";
+        return;
     }
+    const auto nodes = flow.value("nodes").toArray();
+    const auto edges = flow.value("edges").toArray();
+    QHash<QString,QString> titles;
+    for (const auto &value : nodes) {
+        const auto node = value.toObject();
+        const auto id = node.value("id").toString();
+        titles.insert(id,node.value("name").toString(id));
+    }
+    for (const auto &entry : nodes) {
+        const auto node = entry.toObject();
+        const auto id = node.value("id").toString();
+        const auto type = node.value("type").toString();
+        const QString kind = type == "start" ? "开始" : type == "end" ? "结束" : type == "condition" ? "模型判断"
+            : type == "loop" ? QString("循环 · 最多 %1 次").arg(node.value("maxIterations").toInt())
+            : node.value("enabled").toBool(true) ? "智能体" : "停用";
+        append(QString("[%1] %2  (%3)").arg(kind,titles.value(id),id));
+        if (type == "condition" || type == "loop") append("  " + node.value("prompt").toString());
+        for (const auto &value : edges) {
+            const auto edge = value.toObject();
+            if (edge.value("from") != id) continue;
+            const auto trigger = edge.value("trigger").toString();
+            const auto port = edge.value("port").toString();
+            QString label = edge.value("label").toString();
+            if (label.isEmpty()) label = port == "body" ? "继续" : port == "exit" ? "退出" : "下一步";
+            if (trigger == "chat" || trigger == "schedule") label.prepend(trigger == "chat" ? "对话 · " : "定时 · ");
+            if (!edge.value("enabled").toBool(true)) label.prepend("停用 · ");
+            append(QString("  %1 → %2").arg(label,titles.value(edge.value("to").toString())));
+        }
+    }
+    status_ = "/flow tools 检查能力 · /flow trace 查看最近一轮 · ↑↓ 滚动";
 }
 
 void Fullscreen::submit() {
@@ -324,7 +377,7 @@ void Fullscreen::submit() {
     if (value.isEmpty()) { dirty_ = true; return; }
     if (value == "/quit" || value == "/exit") { loop_.quit(); return; }
     if (value == "/help") {
-        status_ = QStringLiteral("/flow [示例]；/capabilities；/project 路径；/models；/model ID；/stop；/approval on|off|all；/quit");
+        status_ = QStringLiteral("/flow [tools|trace] · /capabilities · /project 路径 · /models · /model ID · /stop · /approval on|off|all · /quit");
     } else if (value.startsWith("/project ")) {
         const auto reply = client_.call("addProject", {{"path", value.mid(9).trimmed()}});
         status_ = reply.value("ok").toBool() ? QStringLiteral("项目已加入") : reply.value("error").toString();

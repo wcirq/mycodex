@@ -48,6 +48,10 @@ private:
     QVector<Step> agentSteps(const QString &agentId) const;
     QJsonObject currentTurn() const;
     QJsonObject nodeById(const QString &id) const;
+    QString visitTitle(const QString &id) const;
+    QString transitionLabel(const QString &id) const;
+    QString transitionDetails(const QString &id) const;
+    QString answerVisit() const;
     QString toolTitle(const QJsonObject &item) const;
     QString agentOutput(const QString &id) const;
     QString routeDetails() const;
@@ -70,6 +74,7 @@ private:
     QHash<QString, QJsonObject> sources_;
     QStringList agentOrder_;
     QHash<QString, QJsonObject> agentStates_;
+    QHash<QString, QJsonObject> transitions_;
     QHash<QString, QStringList> agentFlowOrder_;
     QHash<QString, QJsonObject> itemStates_;
     QHash<QString, QString> itemTexts_;

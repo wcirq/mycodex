@@ -365,8 +365,8 @@ CapabilityDialog::CapabilityDialog(BackendClient &backend, QWidget *parent, bool
     auto *agentLayout = new QVBoxLayout(agentPage);
     agentLayout->addWidget(note(fromWorkflow
         ? "这里展示已保存的工作流。关闭能力中心后，在工作流中调整智能体、模型和工具权限。"
-        : "这里展示已保存的工作流。打开工作流可新增、编辑、排序、停用或删除智能体。", agentPage));
-    agents_ = makeTable(agentPage, "resourceAgentsTable", {"智能体", "模型连接", "已分配能力（受分支限制）", "状态"}, 2);
+        : "这里展示已保存的工作流。打开工作流编辑智能体及其连线。实际运行顺序取决于连线和模型决策。", agentPage));
+    agents_ = makeTable(agentPage, "resourceAgentsTable", {"智能体", "模型连接", "已分配能力", "状态"}, 2);
     agents_->setColumnWidth(1, 200);
     agentLayout->addWidget(agents_, 1);
     if (!fromWorkflow) {
@@ -773,7 +773,7 @@ void CapabilityDialog::refreshAgents() {
         for (const auto &id : agent.value("capabilityIds").toArray())
             configured.append(tools.value(id.toString(), id.toString() + "（不可用）"));
         setCell(agents_, row, 2, !agent.value("tools").toBool() ? "工具已关闭"
-            : !agent.contains("capabilityIds") ? "继承分支允许的全部能力"
+            : !agent.contains("capabilityIds") ? "继承全部已启用能力"
             : configured.isEmpty() ? "未分配能力" : configured.join("、"));
         setCell(agents_, row, 3, agent.value("enabled").toBool(true) ? "已启用" : "已停用");
     }

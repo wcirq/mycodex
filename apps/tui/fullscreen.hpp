@@ -26,7 +26,7 @@ private:
     void select(int index);
     void refreshMessages();
     void refreshActive();
-    void showWorkflow(const QString &example);
+    void showWorkflow(const QString &mode);
     void submit();
     void key(int code, QChar character = {});
     void draw();

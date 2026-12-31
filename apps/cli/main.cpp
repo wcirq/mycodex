@@ -30,7 +30,7 @@ void printHelp(QTextStream &out) {
         << "  workbench project path <project-id> <directory>\n"
         << "  workbench project delete <project-id>\n"
         << "  workbench workflow show <global|project-id>\n"
-        << "  workbench workflow preview <global|project-id> <chat|schedule> <prompt>\n"
+        << "  workbench workflow preview <global|project-id> <chat|schedule>\n"
         << "  workbench workflow save <global|project-id> <json-file>\n"
         << "  workbench capabilities show\n"
         << "  workbench capabilities save <json-file>\n"
@@ -147,15 +147,14 @@ int main(int argc, char **argv) {
                 global ? QJsonObject{} : QJsonObject{{"projectId", args.first()}}, &ok).toObject();
             if (!ok) return 1;
             out << QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Indented));
-        } else if (action == "preview" && args.size() >= 3) {
+        } else if (action == "preview" && args.size() >= 2) {
             const QString scope = args.takeFirst();
             const QString trigger = args.takeFirst();
-            const QString prompt = args.join(' ').trimmed();
-            if (scope.trimmed().isEmpty() || (trigger != "chat" && trigger != "schedule") || prompt.isEmpty()) {
-                out << "用法：workbench workflow preview <global|project-id> <chat|schedule> <prompt>\n";
+            if (scope.trimmed().isEmpty() || (trigger != "chat" && trigger != "schedule")) {
+                out << "用法：workbench workflow preview <global|project-id> <chat|schedule>\n";
                 return 2;
             }
-            QJsonObject params{{"trigger", trigger}, {"prompt", prompt}};
+            QJsonObject params{{"trigger", trigger}};
             if (scope != "global") params.insert("projectId", scope);
             const auto preview = request(client, out, "previewWorkflow", params, &ok).toObject();
             if (!ok) return 1;

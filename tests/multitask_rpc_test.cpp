@@ -97,6 +97,9 @@ int main(int argc, char **argv) {
     RpcClient client;
     check(client.startOwned(temp.path() + "/data"), "start headless backend");
     const QString projectId = client.call("addProject", {{"path", projectPath}}).value("result").toString();
+    const auto direct = client.call("getDefaultWorkflow", {{"preset","direct"}}).value("result").toObject();
+    check(client.call("saveGlobalWorkflow", {{"definition", direct}, {"expectedRevision",0}}).value("ok").toBool(),
+          "use direct workflow for scripted tool fixture");
     const QString providerId = client.call("saveProvider", {{"provider", QJsonObject{
         {"name", "Multi task mock"}, {"kind", "openai"},
         {"url", "http://127.0.0.1:" + QString::number(model.serverPort()) + "/v1"},

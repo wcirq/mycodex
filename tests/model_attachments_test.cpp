@@ -2,6 +2,7 @@
 #include <workbench/model_catalog.hpp>
 #include <workbench/store.hpp>
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -38,6 +39,7 @@ int main(int argc, char **argv) {
     wb::Workbench core;
     check(core.open(temp.filePath("data")), "open workbench");
     const QString project = core.addProject(temp.filePath("project"), "sample");
+    check(!core.saveGlobalWorkflow(wb::directWorkflow(),0).isEmpty(), "use direct workflow for scripted provider");
     wb::Provider imageProvider{{}, "Vision", "openai", "https://api.zhizengzeng.com/v1",
                                "deepseek-v4-flash-vision-exp", {}, "zhizengzeng", "zhizengzeng:default", {"text", "image"}};
     const QString first = core.saveProvider(imageProvider);

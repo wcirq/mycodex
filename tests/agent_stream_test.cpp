@@ -1,4 +1,5 @@
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 #include <workbench/gateway.hpp>
 
 #include <QCoreApplication>
@@ -118,6 +119,7 @@ int main(int argc, char **argv) {
     wb::Workbench core;
     check(core.open(temp.path() + "/data"), "open store");
     const QString projectId = core.addProject(projectPath);
+    check(!core.saveGlobalWorkflow(wb::directWorkflow(),0).isEmpty(), "use direct workflow for scripted provider");
     const QString providerId = core.saveProvider({{}, "Mock SSE", "openai", "http://127.0.0.1:" + QString::number(server.serverPort()) + "/v1", "mock", {}});
     const QString sessionId = core.addSession(projectId, "stream test", providerId);
     check(!projectId.isEmpty() && !providerId.isEmpty() && !sessionId.isEmpty(), "create task scope");

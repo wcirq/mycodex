@@ -1,4 +1,5 @@
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -69,6 +70,7 @@ int main(int argc, char **argv) {
     wb::Workbench core;
     check(core.open(temp.path() + "/data"), "open store");
     const QString project = core.addProject(temp.path() + "/project");
+    check(!core.saveGlobalWorkflow(wb::directWorkflow(),0).isEmpty(), "use direct workflow for scripted provider");
     const QString provider = core.saveProvider({{}, "Mock", "openai", "http://127.0.0.1:" + QString::number(server.serverPort()) + "/v1", "mock", {}});
     const QString session = core.addSession(project, "interactive", provider);
     check(!project.isEmpty() && !provider.isEmpty() && !session.isEmpty(), "create session");

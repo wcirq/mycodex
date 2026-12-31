@@ -1,4 +1,5 @@
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -72,6 +73,7 @@ int main(int argc, char **argv) {
 
     wb::Workbench core; activeCore = &core; check(core.open(temp.path() + "/data"), "database");
     const QString projectId = core.addProject(projectPath); check(!projectId.isEmpty(), "project");
+    check(!core.saveGlobalWorkflow(wb::directWorkflow(),0).isEmpty(), "use direct workflow for scripted provider");
     const auto providerId = core.saveProvider({{}, "Mock", "openai", "http://127.0.0.1:" + QString::number(server.serverPort()) + "/v1", "mock", {}});
     check(!providerId.isEmpty(), "provider");
     const QString sessionId = core.addSession(projectId, "test", providerId); check(!sessionId.isEmpty(), "session");

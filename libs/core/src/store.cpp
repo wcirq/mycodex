@@ -217,10 +217,11 @@ QJsonObject Store::workflow(const QString &projectId) const {
     q.prepare("SELECT revision,definition FROM workflows WHERE project_id=?");
     q.addBindValue(projectId);
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
-    if (!q.next()) return withWorkflowRules(defaultWorkflow());
+    if (!q.next()) return globalWorkflow();
     const QJsonDocument document = QJsonDocument::fromJson(q.value(1).toByteArray());
     if (!document.isObject()) { error_ = "工作流配置损坏"; return {}; }
-    QJsonObject definition = document.object();
+    QJsonObject definition = upgradeWorkflow(document.object(), &error_);
+    if (definition.isEmpty()) return {};
     definition.insert("revision", q.value(0).toInt());
     q.finish();
     QString validationError;
@@ -234,10 +235,15 @@ QJsonObject Store::globalWorkflow() const {
     QSqlQuery q(db_);
     q.prepare("SELECT value FROM settings WHERE key='global_agent_workflow'");
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
-    if (!q.next()) return withWorkflowRules(defaultWorkflow());
+    if (!q.next()) {
+        const auto config = capabilityConfig();
+        if (config.isEmpty()) return {};
+        return withWorkflowRules(specialistWorkflow(config));
+    }
     const QJsonDocument document = QJsonDocument::fromJson(q.value(0).toByteArray());
     if (!document.isObject()) { error_ = "工作流配置损坏"; return {}; }
-    QJsonObject definition = document.object();
+    const QJsonObject definition = upgradeWorkflow(document.object(), &error_);
+    if (definition.isEmpty()) return {};
     QString validationError;
     if (!validateWorkflow(definition, providers(), &validationError)) {
         error_ = "工作流配置无效：" + validationError;
@@ -245,8 +251,10 @@ QJsonObject Store::globalWorkflow() const {
     }
     return withWorkflowRules(definition);
 }
-QJsonObject Store::saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision) {
+QJsonObject Store::saveGlobalWorkflow(const QJsonObject &input, int expectedRevision) {
     if (expectedRevision < 0) { error_ = "工作流版本无效"; return {}; }
+    const auto definition = upgradeWorkflow(input, &error_);
+    if (definition.isEmpty()) return {};
     QString validationError;
     if (!validateWorkflow(definition, providers(), &validationError)) {
         error_ = validationError; return {};
@@ -265,7 +273,7 @@ QJsonObject Store::saveGlobalWorkflow(const QJsonObject &definition, int expecte
     if (revision != expectedRevision) { error_ = "工作流已在其他窗口修改，请刷新"; db_.rollback(); return {}; }
     const auto config = capabilityConfig();
     if (config.isEmpty()) { db_.rollback(); return {}; }
-    const auto missing = missingCapability(definition, configuredCapabilities(config.value("sources").toArray()));
+    const auto missing = missingCapability(input, configuredCapabilities(config.value("sources").toArray()));
     if (!missing.isEmpty()) { error_ = missing; db_.rollback(); return {}; }
     const auto currentRules = generalFlowRules();
     if (currentRules.isEmpty()) { db_.rollback(); return {}; }
@@ -443,9 +451,11 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
     if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
     return saved;
 }
-QJsonObject Store::saveWorkflow(const QString &projectId, const QJsonObject &definition, int expectedRevision) {
+QJsonObject Store::saveWorkflow(const QString &projectId, const QJsonObject &input, int expectedRevision) {
     if (project(projectId).id.isEmpty()) { error_ = "项目不存在"; return {}; }
     if (expectedRevision < 0) { error_ = "工作流版本无效"; return {}; }
+    const auto definition = upgradeWorkflow(input, &error_);
+    if (definition.isEmpty()) return {};
     QString validationError;
     if (!validateWorkflow(definition, providers(), &validationError)) {
         error_ = validationError; return {};
@@ -464,7 +474,7 @@ QJsonObject Store::saveWorkflow(const QString &projectId, const QJsonObject &def
     }
     const auto config = capabilityConfig();
     if (config.isEmpty()) { db_.rollback(); return {}; }
-    const auto missing = missingCapability(definition, configuredCapabilities(config.value("sources").toArray()));
+    const auto missing = missingCapability(input, configuredCapabilities(config.value("sources").toArray()));
     if (!missing.isEmpty()) { error_ = missing; db_.rollback(); return {}; }
     QJsonObject saved = definition;
     saved.remove("rules");
@@ -686,6 +696,21 @@ qint64 Store::appendMessage(const QString &sessionId, const QString &role, const
     q.addBindValue(sessionId); q.addBindValue(role); q.addBindValue(nonNull(content)); q.addBindValue(QString::fromUtf8(QJsonDocument(meta).toJson(QJsonDocument::Compact))); q.addBindValue(now());
     if (!q.exec()) { error_ = q.lastError().text(); return 0; }
     return q.lastInsertId().toLongLong();
+}
+bool Store::publishWorkflowAnswer(const QString &sessionId,qint64 id) {
+    QSqlQuery q(db_);
+    q.prepare("SELECT meta FROM messages WHERE id=? AND session_id=? AND role='assistant'");
+    q.addBindValue(id); q.addBindValue(sessionId);
+    if (!q.exec() || !q.next()) {error_="找不到本轮工作流的最终答复"; return false;}
+    auto meta=QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+    if (!meta.contains("workflow_internal")) return true;
+    meta.remove("workflow_internal");
+    q.finish();
+    q.prepare("UPDATE messages SET meta=? WHERE id=? AND session_id=? AND role='assistant'");
+    q.addBindValue(QString::fromUtf8(QJsonDocument(meta).toJson(QJsonDocument::Compact)));
+    q.addBindValue(id); q.addBindValue(sessionId);
+    if (!q.exec() || q.numRowsAffected()!=1) {error_="工作流答复发布失败"; return false;}
+    return true;
 }
 QString Store::beginTurn(const QString &sessionId, const QString &prompt) {
     if (session(sessionId).id.isEmpty()) { error_ = "会话不存在"; return {}; }

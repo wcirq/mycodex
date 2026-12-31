@@ -1,5 +1,6 @@
 #include <workbench/file_write_coordinator.hpp>
 #include <workbench/workbench.hpp>
+#include <workbench/workflow.hpp>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -114,6 +115,7 @@ int main(int argc, char **argv) {
     wb::Workbench setup;
     check(setup.open(dataPath), "open setup store");
     const QString projectId = setup.addProject(projectPath);
+    check(!setup.saveGlobalWorkflow(wb::directWorkflow(),0).isEmpty(), "use direct workflow for scripted provider");
     const QString providerId = setup.saveProvider({{}, "Mock", "openai",
         "http://127.0.0.1:" + QString::number(server.serverPort()) + "/v1", "mock", {}});
     const QString sessionA = setup.addSession(projectId, "A", providerId);

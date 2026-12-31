@@ -48,6 +48,9 @@ int main(int argc, char **argv) {
         BackendClient client;
         check(client.start(temp.path() + "/data"), "start backend");
         const QString projectId = client.call("addProject", {{"path", temp.path() + "/project"}}).value("result").toString();
+        const auto direct = client.call("getDefaultWorkflow", {{"preset","direct"}}).value("result").toObject();
+        check(client.call("saveGlobalWorkflow", {{"definition", direct}, {"expectedRevision",0}}).value("ok").toBool(),
+              "use direct workflow for scripted tool fixture");
         const QString providerId = client.call("saveProvider", {{"provider", QJsonObject{
             {"name", "Mock"}, {"kind", "openai"},
             {"url", "http://127.0.0.1:" + QString::number(mock.serverPort()) + "/v1"}, {"model", "mock"}}}}).value("result").toString();

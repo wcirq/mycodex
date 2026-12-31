@@ -89,6 +89,7 @@ QString latestInputHeading(const QString &role) {
     return QStringLiteral("本次请求最后一条输入（%1）").arg(role.isEmpty() ? QStringLiteral("角色未记录") : role);
 }
 QString visibleStatus(const QString &status) {
+    if (status == "skipped") return "已跳过";
     if (status == "completed") return QStringLiteral("已完成");
     if (status == "running" || status == "inProgress") return QStringLiteral("运行中");
     if (status == "failed") return QStringLiteral("失败");
@@ -135,6 +136,9 @@ QString prettyObject(const QJsonObject &object) {
 bool isRunning(const QString &status) {
     return status == "inProgress" || status == "running";
 }
+bool isDecision(const QString &type) {
+    return type == "condition" || type == "loop";
+}
 } // namespace
 
 class FlowStepCard final : public QGraphicsRectItem {
@@ -169,7 +173,8 @@ protected:
         painter->setRenderHint(QPainter::Antialiasing);
         const QColor fill = kind_ == "model" || kind_ == "agent" ? QColor(dark_ ? "#2a3144" : "#eaf0fc")
                             : kind_ == "tool" ? QColor(dark_ ? "#293a39" : "#e5f3eb")
-                            : kind_ == "decision" ? QColor(dark_ ? "#33304b" : "#f2ebfc")
+                            : kind_ == "loop" ? QColor(dark_ ? "#443325" : "#fff0da")
+                            : kind_ == "condition" || kind_ == "decision" ? QColor(dark_ ? "#33304b" : "#f2ebfc")
                             : kind_ == "gate" ? QColor(dark_ ? "#40382c" : "#f9efd9")
                             : kind_ == "result" ? QColor(dark_ ? "#393340" : "#f2ebf5")
                                                 : QColor(dark_ ? "#263c42" : "#e5f3ef");
@@ -301,7 +306,7 @@ WorkflowEditor::WorkflowEditor(BackendClient &backend, QString, QString sessionI
                 }
         }
         renderInspector();
-        if (card->kind() == "agent")
+        if (card->kind() == "agent" || isDecision(card->kind()))
             QTimer::singleShot(0, this, [this, id]() { openAgentFlow(id); });
     });
     connect(steps_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
@@ -409,16 +414,87 @@ QJsonObject WorkflowEditor::currentTurn() const {
     return {};
 }
 QJsonObject WorkflowEditor::nodeById(const QString &id) const {
+    const QString source = agentStates_.value(id).value("nodeId").toString(id);
     for (const auto &value : traceDefinition_.value("nodes").toArray())
-        if (value.toObject().value("id") == id) return value.toObject();
+        if (value.toObject().value("id") == source) return value.toObject();
     return {{"name", agentStates_.value(id).value("agentName").toString(QStringLiteral("旧版任务"))}};
+}
+QString WorkflowEditor::visitTitle(const QString &id) const {
+    const auto state = agentStates_.value(id);
+    const auto name = nodeById(id).value("name").toString();
+    const int visit = state.value("visit").toInt(1);
+    return (state.value("nodeType") == "loop" || visit > 1)
+        ? QString("第 %1 次 · %2").arg(visit).arg(name) : name;
+}
+QString WorkflowEditor::transitionLabel(const QString &id) const {
+    const auto edge = transitions_.value(id);
+    if (edge.isEmpty()) return {};
+    const auto target = edge.value("to").toString();
+    const auto port = edge.value("port").toString();
+    QString label = edge.value("label").toString();
+    if (edge.value("forced").toBool()) label = "达到循环上限 · 退出";
+    else if (label.isEmpty() && port == "body") label = "继续循环";
+    else if (label.isEmpty() && port == "exit") label = "退出循环";
+    if (target.isEmpty()) return label;
+    const auto name = nodeById(target).value("name").toString(target);
+    return label.isEmpty() || label == name ? "→ " + name : label + " → " + name;
+}
+QString WorkflowEditor::transitionDetails(const QString &id) const {
+    const auto state = agentStates_.value(id);
+    const auto edge = transitions_.value(id);
+    const auto node = nodeById(id);
+    const auto source = state.value("nodeId").toString(id);
+    const auto type = state.value("nodeType").toString(node.value("type").toString());
+    QStringList lines;
+    if (isDecision(type)) {
+        lines << (type == "loop" ? "【循环判断】" : "【分支判断】") << visitTitle(id);
+        if (!node.value("prompt").toString().isEmpty())
+            lines << "本轮指令  " + node.value("prompt").toString();
+        if (type == "loop") {
+            if (edge.contains("iteration")) lines << QString("循环计数  %1").arg(edge.value("iteration").toInt());
+            if (node.contains("maxIterations")) lines << QString("循环上限  %1").arg(node.value("maxIterations").toInt());
+        }
+        if (edge.isEmpty())
+            lines << (isRunning(state.value("status").toString()) ? "正在判断" : "本次没有记录出口");
+    }
+    if (!edge.isEmpty()) {
+        lines << (isDecision(type) ? "已选路径  " : "下一步  ") + transitionLabel(id);
+        if (edge.value("forced").toBool()) lines << "由后端执行循环上限，未调用模型判断。";
+        if (!edge.value("reason").toString().isEmpty())
+            lines << "依据  " + safeOutput(edge.value("reason").toString());
+        lines << QString("连线  %1 [%2] → %3").arg(source,edge.value("port").toString("next"),edge.value("to").toString());
+    }
+    if (isDecision(type)) {
+        lines << QString() << "【当时的出口】";
+        for (const auto &v : traceDefinition_.value("edges").toArray()) {
+            const auto link = v.toObject();
+            if (link.value("from") != source) continue;
+            const auto port = link.value("port").toString();
+            const auto trigger = link.value("trigger").toString();
+            const auto target = link.value("to").toString();
+            const QString mark = port == edge.value("port").toString() && !edge.isEmpty() ? "✓ " : "  ";
+            const QString scope = !link.value("enabled").toBool(true) ? "已停用 · "
+                : trigger == "chat" ? "仅对话 · " : trigger == "schedule" ? "仅定时 · " : "";
+            const auto label = link.value("label").toString();
+            lines << mark + scope + (label.isEmpty() ? port : label) + " → " + nodeById(target).value("name").toString(target);
+        }
+    }
+    return lines.join('\n');
+}
+QString WorkflowEditor::answerVisit() const {
+    // A final loop/condition can select the output of an earlier agent.
+    for (auto it = agentOrder_.crbegin(); it != agentOrder_.crend(); ++it) {
+        const auto type = agentStates_.value(*it).value("nodeType").toString();
+        if (!isDecision(type) && type != "skipped") return *it;
+    }
+    return {};
 }
 void WorkflowEditor::selectRun() {
     pollTimer_->stop();
     modeTurnId_ = runCombo_->currentData().toString();
     drilledAgentId_.clear(); selectedInnerStepId_.clear(); selectedNodeId_.clear();
     eventCursor_ = 0; traceDefinition_ = {}; route_ = {}; rules_ = {}; workflowSnapshot_ = {};
-    sources_.clear(); agentStates_.clear(); agentOrder_.clear(); agentFlowOrder_.clear();
+    sources_.clear(); agentStates_.clear(); agentOrder_.clear(); agentFlowOrder_.clear(); transitions_.clear();
     itemStates_.clear(); itemTexts_.clear(); gateStates_.clear(); decisions_.clear();
     currentItems_.clear(); currentGates_.clear(); modelCallDetails_.clear();
     if (modeTurnId_.isEmpty()) {
@@ -460,7 +536,7 @@ void WorkflowEditor::consumeTraceEvent(const QJsonObject &event) {
     const QJsonObject data = event.value("data").toObject();
     const QString eventId = QString::number(event.value("id").toInteger());
     if (type == "workflow.snapshot") { traceDefinition_ = data.value("definition").toObject(); return; }
-    if (type == "workflow.route") { route_ = data; return; }
+    if (type == "workflow.route") { if (route_.isEmpty()) route_ = data; return; }
     if (type == "execution_flow.snapshot") {
         const auto definition = data.value("definition").toObject();
         rules_ = definition.value("rules").toObject();
@@ -478,6 +554,7 @@ void WorkflowEditor::consumeTraceEvent(const QJsonObject &event) {
         QJsonObject &state = agentStates_["legacy-agent"];
         if (type == "turn.started") {
             state.insert("model", data.value("model"));
+            state.insert("trigger", data.value("trigger"));
             state.insert("startedAt", event.value("createdAt")); state.insert("status", "running");
         } else {
             state.insert("status", data.value("status")); state.insert("reason", data.value("reason"));
@@ -487,6 +564,27 @@ void WorkflowEditor::consumeTraceEvent(const QJsonObject &event) {
     }
     QString agentId = data.value("agentId").toString();
     if (agentId.isEmpty()) agentId = agentOrder_.isEmpty() ? QStringLiteral("legacy-agent") : agentOrder_.last();
+    if (type == "workflow.skipped") {
+        const auto id = "skipped:" + eventId;
+        agentOrder_.append(id);
+        agentStates_.insert(id, {{"nodeType","skipped"}, {"nodeId",data.value("nodeId")},
+                                 {"status","skipped"}, {"reason",data.value("reason")}});
+        transitions_.insert(id,data);
+        return;
+    }
+    if (type == "workflow.transition") {
+        const auto source = data.value("from").toString();
+        if (data.value("agentId").toString().isEmpty() || data.value("nodeType") == "start") return;
+        transitions_.insert(agentId, data);
+        // A forced exit may not involve a model request or an agent.started event.
+        if (!agentStates_.contains(agentId) && data.value("forced").toBool()) {
+            auto &state = agentStates_[agentId];
+            state.insert("nodeId",source); state.insert("visit",data.value("visit"));
+            state.insert("nodeType","loop"); state.insert("status","completed");
+            if (!agentOrder_.contains(agentId)) agentOrder_.append(agentId);
+        }
+        return;
+    }
     if (type == "agent.started" || type == "agent.completed" || type == "agent.failed") {
         if (!agentOrder_.contains(agentId)) agentOrder_.append(agentId);
         auto &state = agentStates_[agentId];
@@ -576,10 +674,23 @@ QVector<WorkflowEditor::Step> WorkflowEditor::overview() const {
     QVector<Step> flow;
     if (modeTurnId_.isEmpty()) return flow;
     const auto turn = currentTurn();
-    flow.push_back({"turn:start", "input", route_.value("trigger") == "schedule" ? "定时触发" : "收到任务",
+    const bool scheduled = route_.value("trigger") == "schedule" || agentStates_.value("legacy-agent").value("trigger") == "schedule";
+    flow.push_back({"turn:start", "input", scheduled ? "定时触发" : "收到任务",
                     shortText(turn.value("prompt").toString()), "completed"});
     for (const QString &agentId : agentOrder_) {
         const auto state = agentStates_.value(agentId);
+        const auto nodeType = state.value("nodeType").toString();
+        if (nodeType == "skipped") {
+            flow.push_back({agentId,"skipped",visitTitle(agentId),state.value("reason").toString(),"skipped"});
+            continue;
+        }
+        if (isDecision(nodeType)) {
+            const QString selected = transitionLabel(agentId);
+            flow.push_back({agentId, nodeType, visitTitle(agentId),
+                selected.isEmpty() ? (nodeType == "loop" ? "循环判断" : "分支判断") : selected,
+                state.value("status").toString("未记录")});
+            continue;
+        }
         int models = 0, tools = 0;
         for (const auto &key : agentFlowOrder_.value(agentId)) {
             if (!key.startsWith("item:")) continue;
@@ -587,14 +698,14 @@ QVector<WorkflowEditor::Step> WorkflowEditor::overview() const {
             if (type == "assistant") ++models;
             else if (type == "tool" || type == "question") ++tools;
         }
-        flow.push_back({agentId, "agent", nodeById(agentId).value("name").toString(),
+        flow.push_back({agentId, "agent", visitTitle(agentId),
             QStringLiteral("模型 %1 次 · 工具 %2 次").arg(models).arg(tools),
             state.value("status").toString("未记录")});
     }
     const QString status = turn.value("status").toString();
     if (!isRunning(status) && !status.isEmpty()) {
         const QString result = status == "completed" && !agentOrder_.isEmpty()
-            ? agentOutput(agentOrder_.last()) : agentStates_.value("legacy-agent").value("reason").toString();
+            ? agentOutput(answerVisit()) : agentStates_.value("legacy-agent").value("reason").toString();
         flow.push_back({"turn:end", "result", status == "completed" ? "最终回答" : "任务结束", shortText(result), status});
     }
     return flow;
@@ -604,7 +715,8 @@ QVector<WorkflowEditor::Step> WorkflowEditor::agentSteps(const QString &agentId)
     const auto state = agentStates_.value(agentId);
     const auto task = currentTurn().value("prompt").toString();
     const QString handoff = state.value("handoff").toString();
-    flow.push_back({"__input", "input", handoff.isEmpty() ? "接收任务" : "接收前序交接",
+    const bool choice = isDecision(state.value("nodeType").toString());
+    flow.push_back({"__input", "input", choice ? "判断条件与上下文" : handoff.isEmpty() ? "接收任务" : "接收前序交接",
                     shortText(handoff.isEmpty() ? task : handoff), "已记录"});
     int modelNumber = 0;
     const QStringList order = agentFlowOrder_.value(agentId);
@@ -649,9 +761,16 @@ QVector<WorkflowEditor::Step> WorkflowEditor::agentSteps(const QString &agentId)
     }
     const QString status = state.value("status").toString();
     if (!status.isEmpty() && !isRunning(status)) {
+        if (choice) {
+            const auto transition = transitions_.value(agentId);
+            const auto path = transitionLabel(agentId);
+            flow.push_back({"__result", "decision", path.isEmpty() ? "未选出路径" : path,
+                shortText(transition.value("reason").toString(state.value("reason").toString())), status});
+            return flow;
+        }
         const int nextIndex = agentOrder_.indexOf(agentId) + 1;
         const QString title = nextIndex < agentOrder_.size()
-            ? "交接给 " + nodeById(agentOrder_.at(nextIndex)).value("name").toString()
+            ? "转到 " + visitTitle(agentOrder_.at(nextIndex))
             : status == "completed" && currentTurn().value("status") == "completed" ? "最终回答" : "智能体结果";
         flow.push_back({"__result", "result", title, shortText(agentOutput(agentId)), status});
     }
@@ -676,7 +795,7 @@ void WorkflowEditor::renderCanvas(bool resetView) {
     const QString version = traceDefinition_.contains("revision")
         ? QStringLiteral("工作流 v%1").arg(traceDefinition_.value("revision").toInt())
         : QStringLiteral("工作流 · 旧版记录");
-    flowBreadcrumb_->setText(inner ? version + " / " + nodeById(drilledAgentId_).value("name").toString() + " / 内部流程"
+    flowBreadcrumb_->setText(inner ? version + " / " + visitTitle(drilledAgentId_) + " / 内部流程"
                                   : version + QStringLiteral(" / 实际运行路径"));
     if (flow.isEmpty()) {
         modeLabel_->setText(QStringLiteral("此会话暂无运行记录。发送任务后可在这里查看工作流。"));
@@ -686,18 +805,27 @@ void WorkflowEditor::renderCanvas(bool resetView) {
         return;
     }
     QString hint;
-    if (!route_.isEmpty()) {
-        hint = QStringLiteral("命中分支「%1」").arg(route_.value("routeName").toString(route_.value("routeId").toString()));
+    const bool graph = traceDefinition_.value("graphVersion").toInt() == 2;
+    if (inner && isDecision(agentStates_.value(drilledAgentId_).value("nodeType").toString())) {
+        const auto path = transitionLabel(drilledAgentId_);
+        hint = path.isEmpty() ? visitTitle(drilledAgentId_) : "所选路径  " + shortText(path,75);
+    } else if (!route_.isEmpty()) {
+        hint = QStringLiteral("首个分支「%1」").arg(shortText(route_.value("routeName").toString(route_.value("routeId").toString()),70));
         if (!route_.value("reason").toString().isEmpty()) hint += " · " + shortText(route_.value("reason").toString(), 100);
+    } else if (graph) {
+        hint = "按实际执行顺序展示，循环的每次访问分别记录";
     } else if (traceDefinition_.isEmpty()) hint = QStringLiteral("旧版记录仅显示已保存的步骤");
     else hint = QStringLiteral("此回合没有记录分支原因");
     modeLabel_->setText(hint + (inner ? QStringLiteral(" · 点击步骤查看输入和结果")
-                                     : QStringLiteral(" · 点击智能体查看内部流程")));
+                                     : QStringLiteral(" · 点击判断或智能体节点查看内部流程")));
     QString &selected = inner ? selectedInnerStepId_ : selectedNodeId_;
     if (selected.isEmpty()) selected = flow.at(flow.size() > 1 ? 1 : 0).id;
-    if (inner) {
+    const bool vertical = inner || (graph && (flow.size() > 4 || !route_.isEmpty()
+        || isDecision(agentStates_.value(agentOrder_.value(0)).value("nodeType").toString())));
+    if (vertical) {
         for (int lane = 0; lane < 2; ++lane) {
-            auto *header = scene_->addText(lane ? QStringLiteral("工具与审批") : QStringLiteral("模型与决策"));
+            auto *header = scene_->addText(inner ? (lane ? "工具与审批" : "模型与决策")
+                                                 : (lane ? "智能体执行" : "输入、判断与输出"));
             header->setDefaultTextColor(QColor(themeDark_ ? "#98a7c8" : "#425e85"));
             header->setPos(lane * 330, -40);
         }
@@ -706,25 +834,26 @@ void WorkflowEditor::renderCanvas(bool resetView) {
     for (int index = 0; index < flow.size(); ++index) {
         const auto &step = flow[index];
         auto *card = new FlowStepCard(step.id, step.kind, step.title, step.caption, step.status, themeDark_);
-        if (step.kind == "agent") {
+        if (step.kind == "agent" || isDecision(step.kind)) {
             card->onAgentClick = [this, id = step.id]() {
                 QTimer::singleShot(0, this, [this, id]() { openAgentFlow(id); });
             };
         }
-        const bool right = step.kind == "gate" || step.kind == "tool" || step.id.startsWith("result:");
-        card->setPos(inner ? QPointF(right ? 330 : 0, index * 125) : QPointF(index * 308, 0));
+        const bool right = inner ? step.kind == "gate" || step.kind == "tool" || step.id.startsWith("result:")
+                                 : step.kind == "agent";
+        card->setPos(vertical ? QPointF(right ? 330 : 0, index * 125) : QPointF(index * 308, 0));
         scene_->addItem(card); cards_.insert(step.id, card);
         auto *row = new QTreeWidgetItem(steps_, {step.title, visibleStatus(step.status)});
         row->setData(0, Qt::UserRole, step.id);
         row->setToolTip(0, step.title + "\n" + step.caption);
         if (selected == step.id) { card->setSelected(true); steps_->setCurrentItem(row); }
         if (previous) {
-            const QPointF start = previous->scenePos() + (inner ? QPointF(125, 88) : QPointF(250, 44));
-            const QPointF end = card->scenePos() + (inner ? QPointF(125, 0) : QPointF(0, 44));
-            const QPointF offset = inner ? QPointF(0, 32) : QPointF(27, 0);
+            const QPointF start = previous->scenePos() + (vertical ? QPointF(125, 88) : QPointF(250, 44));
+            const QPointF end = card->scenePos() + (vertical ? QPointF(125, 0) : QPointF(0, 44));
+            const QPointF offset = vertical ? QPointF(0, 32) : QPointF(27, 0);
             QPainterPath path(start); path.cubicTo(start + offset, end - offset, end);
-            path.moveTo(end + (inner ? QPointF(-6, -9) : QPointF(-9, -6)));
-            path.lineTo(end); path.lineTo(end + (inner ? QPointF(6, -9) : QPointF(-9, 6)));
+            path.moveTo(end + (vertical ? QPointF(-6, -9) : QPointF(-9, -6)));
+            path.lineTo(end); path.lineTo(end + (vertical ? QPointF(6, -9) : QPointF(-9, 6)));
             auto *edge = scene_->addPath(path, QPen(QColor(themeDark_ ? "#798397" : "#8b9db4"), 2));
             edge->setZValue(-2);
         }
@@ -749,6 +878,19 @@ void WorkflowEditor::fitCanvas() {
 
 QString WorkflowEditor::routeDetails() const {
     QStringList summary;
+    if (traceDefinition_.value("graphVersion").toInt() == 2) {
+        summary << "【本轮路径】";
+        for (const auto &id : agentOrder_) {
+            summary << (agentStates_.value(id).value("nodeType") == "skipped" ? "跳过 · " + visitTitle(id) : visitTitle(id));
+            if (!isDecision(agentStates_.value(id).value("nodeType").toString())) continue;
+            const auto transition = transitions_.value(id);
+            if (transition.isEmpty()) continue;
+            summary << "  " + transitionLabel(id);
+            const auto reason = transition.value("reason").toString();
+            if (!reason.isEmpty()) summary << "  " + shortText(reason,180);
+        }
+        return summary.join('\n');
+    }
     if (route_.isEmpty()) summary << QStringLiteral("当时未记录分支选择。");
     else {
         summary << QStringLiteral("【选择分支】") << route_.value("routeName").toString(route_.value("routeId").toString())
@@ -778,24 +920,48 @@ QString WorkflowEditor::stepDetails(const QString &id) const {
     const auto state = agentStates_.value(agent);
     const QString task = safeOutput(currentTurn().value("prompt").toString());
     if (id == "turn:start") return QStringLiteral("【用户任务】\n") + task + "\n\n" + routeDetails();
+    if (state.value("nodeType") == "skipped") return "【已跳过】\n" + transitionDetails(agent);
+    const bool choice = isDecision(state.value("nodeType").toString());
+    if (choice && id == "__result") {
+        auto text = transitionDetails(agent);
+        if (!state.value("reason").toString().isEmpty() && transitions_.value(agent).isEmpty())
+            text += "\n\n【结束原因】\n" + safeOutput(state.value("reason").toString());
+        return text;
+    }
     if (id == "turn:end" || id == "__result") {
-        const QString agentId = id == "turn:end" ? agentOrder_.value(agentOrder_.size() - 1) : agent;
+        const QString agentId = id == "turn:end" ? answerVisit() : agent;
         const auto result = agentOutput(agentId);
-        const auto reason = agentStates_.value(agentId).value("reason").toString(agentStates_.value("legacy-agent").value("reason").toString());
-        QStringList summary{QStringLiteral("【输出】"), result.isEmpty() ? QStringLiteral("未记录输出文本。") : result};
+        const auto reason = id == "turn:end" ? agentStates_.value("legacy-agent").value("reason").toString()
+                                              : agentStates_.value(agentId).value("reason").toString();
+        const bool failed = id == "turn:end" && currentTurn().value("status") != "completed";
+        QStringList summary{failed ? QStringLiteral("【最后一次智能体输出】") : QStringLiteral("【输出】"),
+                            result.isEmpty() ? QStringLiteral("未记录输出文本。") : result};
+        if (id == "__result" && transitions_.contains(agent)) summary << QString() << transitionDetails(agent);
         if (!reason.isEmpty()) summary << QString() << QStringLiteral("【结束原因】") << reason;
         return summary.join('\n');
     }
     if (id == "__input" || drilledAgentId_.isEmpty()) {
-        QStringList summary{QStringLiteral("【用户任务】"), task};
+        QStringList summary;
+        if (choice) summary << transitionDetails(agent) << QString();
+        summary << QStringLiteral("【用户任务】") << task;
         if (!state.value("handoff").toString().isEmpty())
             summary << QString() << QStringLiteral("【前序智能体交接】") << safeOutput(state.value("handoff").toString());
-        summary << QString() << routeDetails();
-        for (const auto &value : route_.value("agents").toArray()) {
-            auto entry = value.toObject();
-            if (entry.value("id") != agent || !entry.contains("capabilityIds")) continue;
+        if (choice) return summary.join('\n');
+        const bool graph = traceDefinition_.value("graphVersion").toInt() == 2;
+        if (!graph) summary << QString() << routeDetails();
+        else if (transitions_.contains(agent)) summary << QString() << transitionDetails(agent);
+        auto effective = state.value("capabilityIds");
+        if (!effective.isArray() && graph) effective = nodeById(agent).value("capabilityIds");
+        if (!effective.isArray()) for (const auto &value : route_.value("agents").toArray()) {
+            const auto entry = value.toObject();
+            if (entry.value("id") == state.value("nodeId").toString(agent)) {
+                effective = entry.value("capabilityIds");
+                break;
+            }
+        }
+        if (effective.isArray()) {
             QStringList available;
-            for (const auto &tool : entry.value("capabilityIds").toArray()) {
+            for (const auto &tool : effective.toArray()) {
                 const QString name = tool.toString();
                 const auto source = sources_.value(name);
                 available << (source.isEmpty() ? name : source.value("name").toString() + "  ·  " + name);
@@ -850,15 +1016,17 @@ void WorkflowEditor::renderInspector() {
     const bool inner = !drilledAgentId_.isEmpty();
     const QString id = inner ? selectedInnerStepId_ : selectedNodeId_;
     const bool isAgent = agentOrder_.contains(selectedNodeId_);
-    openAgentFlowButton_->setVisible(!inner && isAgent);
+    openAgentFlowButton_->setVisible(!inner && isAgent && agentStates_.value(selectedNodeId_).value("nodeType") != "skipped");
     fullModelCallButton_->hide();
     if (!cards_.contains(id)) return;
     nodeTypeLabel_->setText(cards_.value(id)->title());
     const auto state = isAgent ? agentStates_.value(selectedNodeId_) : currentTurn();
     const auto status = state.value("status").toString("未记录");
     QStringList summary{QStringLiteral("状态：%1（%2）").arg(visibleStatus(status), status)};
-    if (!state.value("model").toString().isEmpty()) summary << QStringLiteral("模型：") + state.value("model").toString();
-    if (state.contains("inputTokens") && state.value("usageKnown").toBool(true))
+    const bool forced = transitions_.value(selectedNodeId_).value("forced").toBool();
+    if (forced) summary << "达到循环上限，未调用模型";
+    else if (!state.value("model").toString().isEmpty()) summary << QStringLiteral("模型：") + state.value("model").toString();
+    if (!forced && state.contains("inputTokens") && state.value("usageKnown").toBool(true))
         summary << QStringLiteral("输入 %1 · 输出 %2 token")
                    .arg(state.value("inputTokens").toInteger()).arg(state.value("outputTokens").toInteger());
     if (state.contains("durationMs")) summary << QStringLiteral("耗时 %1 ms").arg(state.value("durationMs").toInteger());
@@ -883,11 +1051,13 @@ void WorkflowEditor::renderModelCallInspector(const QString &itemId) {
     const bool captured = !snapshot.isEmpty();
     const QString status = item.value("status").toString("running");
     QStringList lines;
+    if (isDecision(agentStates_.value(drilledAgentId_).value("nodeType").toString()))
+        lines << transitionDetails(drilledAgentId_) << QString();
     lines << QStringLiteral("【调用信息】")
           << QStringLiteral("itemId：") + itemId
           << QStringLiteral("状态：") + visibleStatus(status) + QStringLiteral("（") + status + QStringLiteral("）");
     const QString agentName = item.value("agentName").toString(nodeById(drilledAgentId_).value("name").toString());
-    if (!agentName.isEmpty()) lines << QStringLiteral("智能体：") + agentName;
+    if (!agentName.isEmpty()) lines << QStringLiteral("工作流节点  ") + agentName;
     const QString model = snapshot.value("model").toString(item.value("model").toString());
     if (!model.isEmpty()) lines << QStringLiteral("模型：") + model;
     const QString providerId = snapshot.value("providerId").toString(item.value("providerId").toString());

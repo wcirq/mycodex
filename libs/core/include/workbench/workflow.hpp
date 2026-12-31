@@ -7,10 +7,14 @@
 
 namespace wb {
 
-// The node order is shared by all branches. Each matching branch can narrow
-// the set of agents and tools without granting additional permissions.
+// Version 2 stores explicit, executable edges. The legacy loader is pure:
+// viewing a saved workflow does not write a migration or change its revision.
+QJsonObject upgradeWorkflow(const QJsonObject &definition, QString *error = nullptr);
 QJsonObject defaultWorkflow();
+QJsonObject directWorkflow();
 QJsonObject specialistWorkflow(const QJsonObject &capabilities);
+QJsonObject teamWorkflow();
+QJsonObject loopWorkflow();
 QJsonObject defaultExecutionFlow();
 const QStringList &builtinCapabilityIds();
 bool validateWorkflowRules(const QJsonObject &rules, QString *error);
@@ -20,12 +24,10 @@ QVector<QJsonObject> orderedAgentNodes(const QJsonObject &definition);
 struct ResolvedWorkflow {
     QJsonObject preview;
     QJsonObject definition;
-    QString prompt;
 };
-// Resolve a validated workflow without IO. Both preview and start use this
-// function, including when the route is selected by a scheduled task.
+// Static resolution freezes tool access for every candidate. It never
+// classifies the user's text or predicts a model's branch choice.
 ResolvedWorkflow resolveWorkflow(const QJsonObject &definition, const QJsonObject &capabilities,
-                                 const QString &prompt, const QString &trigger,
-                                 const QString &inspectRouteId = {});
+                                 const QString &trigger);
 
 } // namespace wb

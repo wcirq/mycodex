@@ -101,7 +101,7 @@ private:
         QString reason;
         QVector<QString> itemIds;
         QString routeName;
-        QString routeReason;
+        QStringList decisions;
     };
     QJsonArray messages_;
     QJsonArray jobs_;
@@ -134,7 +134,7 @@ private:
     QComboBox *answerBox_ = nullptr;
     QWidget *reviewPanel_ = nullptr;
     QTimer *renderTimer_ = nullptr;
-    QTimer *previewTimer_ = nullptr;
+    QLabel *composerHint_ = nullptr;
     QTimer *modelCallTimer_ = nullptr;
     QPushButton *sendButton_ = nullptr;
     QPushButton *cancelButton_ = nullptr;

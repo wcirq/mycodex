@@ -56,6 +56,9 @@ RpcService::RpcService(wb::Workbench &workbench, const QString &dataDirectory, Q
     : QObject(parent), workbench_(workbench), dataDirectory_(dataDirectory),
       jobs_(wb::RuntimeLayout(dataDirectory).path(wb::RuntimeLayout::Area::Jobs), this) {
     connect(&workbench_, &wb::Workbench::changed, this, [this]() { event("changed"); });
+    connect(&workbench_, &wb::Workbench::workflowDecisionTest,this,[this](const QJsonObject &result){
+        event("workflowDecisionTest",result);
+    });
     connect(&workbench_, &wb::Workbench::providerTestFinished, this, [this](const QString &id, bool success, const QString &message) {
         event("providerTest", {{"providerId", id}, {"success", success}, {"message", message}});
     });
@@ -158,6 +161,10 @@ void RpcService::attachWorker(wb::Workbench *worker) {
     });
     connect(worker, &wb::Workbench::toolOutputDelta, this, [this](const QString &sessionId, const QString &value) {
         event("toolDelta", {{"sessionId", sessionId}, {"text", value}});
+    });
+    connect(worker, &wb::Workbench::workflowRoute, this, [this](const QString &sessionId, const QString &turnId, QJsonObject route) {
+        route.insert("sessionId", sessionId); route.insert("turnId",turnId);
+        event("workflowRoute",route);
     });
     connect(worker, &wb::Workbench::turnStarted, this, [this, worker](const QString &sessionId, const QString &turnId) {
         workersBySession_.insert(sessionId, worker);
@@ -268,7 +275,7 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
     QJsonValue result;
     QString error;
     if (method == "initialize") {
-        result = QJsonObject{{"protocolVersion", 2}, {"capabilities", QJsonArray{"turns", "events", "steer", "interrupt", "answerQuestion", "itemStream", "projectSessionCrud", "branchSession", "workflowV1", "modelCallDetailV1", "dueSchedules", "multiClientLocal", "multiTaskV1", "fileWriteConflictV1", "backgroundJobsV1", "runtimeLayoutV1", "sessionApprovalScopeV1", "modelCatalogV1", "attachmentsV1"}},
+        result = QJsonObject{{"protocolVersion", 2}, {"capabilities", QJsonArray{"turns", "events", "steer", "interrupt", "answerQuestion", "itemStream", "projectSessionCrud", "branchSession", "workflowV1", "workflowGraphV2", "workflowDecisionTestV1", "modelCallDetailV1", "dueSchedules", "multiClientLocal", "multiTaskV1", "fileWriteConflictV1", "backgroundJobsV1", "runtimeLayoutV1", "sessionApprovalScopeV1", "modelCatalogV1", "attachmentsV1"}},
                              {"maxConcurrentTasks", 8}};
     } else if (method == "projects") {
         QJsonArray values; for (const auto &v : workbench_.projects()) values.append(projectJson(v)); result = values;
@@ -301,7 +308,14 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
             const auto config=workbench_.capabilityConfig();
             if (config.isEmpty()) error=workbench_.lastError();
             else result=wb::specialistWorkflow(config);
-        } else result = wb::defaultWorkflow();
+        } else if (p.value("preset")=="direct") result=wb::directWorkflow();
+        else if (p.value("preset")=="team") result=wb::teamWorkflow();
+        else if (p.value("preset")=="loop") result=wb::loopWorkflow();
+        else result = wb::defaultWorkflow();
+    } else if (method == "testWorkflowDecision") {
+        const auto id=workbench_.testWorkflowDecision(p);
+        if (id.isEmpty()) error=workbench_.lastError();
+        else result=QJsonObject{{"testId",id}};
     } else if (method == "getGlobalWorkflow") {
         const QJsonObject value = workbench_.globalWorkflow();
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
