@@ -295,6 +295,9 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
     } else if (method == "getGlobalWorkflow") {
         const QJsonObject value = workbench_.globalWorkflow();
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+    } else if (method == "getExecutionFlow") {
+        const QJsonObject value = workbench_.executionFlow(p.value("projectId").toString());
+        if (value.isEmpty()) error = workbench_.lastError(); else result = value;
     } else if (method == "getGeneralFlowRules") {
         const QJsonObject value = workbench_.generalFlowRules();
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;

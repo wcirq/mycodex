@@ -170,11 +170,17 @@ int main(int argc, char **argv) {
                           && message.meta.value("agent_id") == "agent-2";
     }
     check(internalAnswer && finalAnswer, "internal handoff and final answer distinguished");
-    bool snapshot = false, firstStarted = false, firstCompleted = false, secondCompleted = false, taggedTool = false;
+    bool snapshot = false, executionSnapshot = false, firstStarted = false, firstCompleted = false, secondCompleted = false, taggedTool = false;
     int modelStarts = 0, modelCompletions = 0;
     QVector<QString> modelItemIds;
     for (const wb::StoredEvent &event : core.events(sessionId)) {
         if (event.type == "workflow.snapshot") snapshot = event.data.value("definition").toObject().value("revision").toInt() == 1;
+        if (event.type == "execution_flow.snapshot") {
+            const QJsonObject flow = event.data.value("definition").toObject();
+            executionSnapshot = flow.value("schemaVersion").toInt() == 1
+                && flow.value("nodes").toArray().size() == 11
+                && flow.value("agentWorkflow").toObject().value("revision").toInt() == 1;
+        }
         if (event.type == "agent.started" && event.data.value("agentId") == "agent-1") firstStarted = true;
         if (event.type == "agent.completed" && event.data.value("agentId") == "agent-1")
             firstCompleted = event.data.value("inputTokens").toInt() == 20;
@@ -199,7 +205,7 @@ int main(int argc, char **argv) {
                       && event.data.value("usageKnown").toBool(), "model request completion metadata");
         }
     }
-    check(snapshot && firstStarted && firstCompleted && secondCompleted && taggedTool
+    check(snapshot && executionSnapshot && firstStarted && firstCompleted && secondCompleted && taggedTool
               && modelStarts == 3 && modelCompletions == 3,
           "trace captures actual agent and nested tool path");
     check(modelItemIds.size() == requestRawBodies.size(), "every model request has a detail id");

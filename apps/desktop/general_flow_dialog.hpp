@@ -25,6 +25,7 @@ private:
     QPlainTextEdit *ruleEdit_ = nullptr;
     QHash<QString, QString> descriptions_;
     BackendClient &backend_;
+    QJsonObject definition_;
     QJsonObject rules_;
     int revision_ = 0;
     QString selectedNodeId_;

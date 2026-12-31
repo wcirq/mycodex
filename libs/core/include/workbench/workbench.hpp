@@ -42,6 +42,7 @@ public:
     QJsonObject workflow(const QString &projectId) const;
     QJsonObject saveWorkflow(const QString &projectId, const QJsonObject &definition, int expectedRevision);
     QJsonObject globalWorkflow() const;
+    QJsonObject executionFlow(const QString &projectId = {}) const;
     QJsonObject saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision);
     QJsonObject generalFlowRules() const;
     QJsonObject saveGeneralFlowRules(const QJsonObject &rules, int expectedRevision);

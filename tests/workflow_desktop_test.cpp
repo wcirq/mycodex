@@ -358,6 +358,11 @@ int main(int argc, char **argv) {
           "text-only model disables screenshot while allowing text file attachments");
     auto *generalFlowButton = window.findChild<QPushButton *>("generalFlowButton");
     check(generalFlowButton, "product-wide workflow entry exists");
+    const QJsonObject executionFlow = backend.call("getExecutionFlow").value("result").toObject();
+    check(executionFlow.value("schemaVersion").toInt() == 1
+              && executionFlow.value("nodes").toArray().size() == 11
+              && executionFlow.value("edges").toArray().size() == 13,
+          "desktop graph is supplied by backend execution-flow definition");
     generalFlowButton->click();
     app.processEvents();
     auto *generalFlow = window.findChild<QDialog *>("generalFlowDialog");

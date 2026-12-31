@@ -344,6 +344,19 @@ QJsonObject Workbench::globalWorkflow() const {
     if (definition.isEmpty()) error_ = store_.lastError();
     return definition;
 }
+QJsonObject Workbench::executionFlow(const QString &projectId) const {
+    const QJsonObject agents = projectId.isEmpty() ? store_.globalWorkflow() : store_.workflow(projectId);
+    const QJsonObject rules = store_.generalFlowRules();
+    if (agents.isEmpty() || rules.isEmpty()) {
+        error_ = store_.lastError();
+        return {};
+    }
+    QJsonObject definition = defaultExecutionFlow();
+    definition.insert("agentWorkflow", agents);
+    definition.insert("rules", rules.value("rules"));
+    definition.insert("ruleRevision", rules.value("revision"));
+    return definition;
+}
 QJsonObject Workbench::saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision) {
     const QJsonObject saved = store_.saveGlobalWorkflow(definition, expectedRevision);
     if (saved.isEmpty()) error_ = store_.lastError(); else emit changed();
@@ -800,6 +813,12 @@ bool Workbench::start(const QString &sessionId, const QString &prompt, const QSt
     if (!store_.appendEvent(activeTurnId_, "workflow.snapshot",
                             {{"definition", activeWorkflow_}, {"revision", activeWorkflow_.value("revision")}})) {
         error_ = "工作流快照保存失败：" + store_.lastError();
+        finish(false, error_); return false;
+    }
+    const QJsonObject executionSnapshot = executionFlow(s.projectId);
+    if (executionSnapshot.isEmpty() || !store_.appendEvent(activeTurnId_, "execution_flow.snapshot",
+                                                            {{"definition", executionSnapshot}})) {
+        error_ = "通用执行流程快照保存失败：" + (executionSnapshot.isEmpty() ? error_ : store_.lastError());
         finish(false, error_); return false;
     }
     emit turnStarted(sessionId, activeTurnId_);

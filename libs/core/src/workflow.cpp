@@ -36,6 +36,38 @@ QJsonObject defaultWorkflow() {
     return QJsonObject{{"revision", 0}, {"nodes", nodes}, {"edges", edges}};
 }
 
+QJsonObject defaultExecutionFlow() {
+    const QJsonArray nodes{
+        QJsonObject{{"id", "start"}, {"title", QStringLiteral("收到任务")}, {"subtitle", QStringLiteral("用户输入或定时触发")}, {"x", 30}, {"y", 260}},
+        QJsonObject{{"id", "route"}, {"title", QStringLiteral("理解与分流")}, {"subtitle", QStringLiteral("目标、约束、可用模型")}, {"x", 250}, {"y", 260}},
+        QJsonObject{{"id", "ask"}, {"title", QStringLiteral("向用户澄清")}, {"subtitle", QStringLiteral("阻塞性歧义才提问")}, {"x", 470}, {"y", 35}},
+        QJsonObject{{"id", "inspect"}, {"title", QStringLiteral("调查环境")}, {"subtitle", QStringLiteral("搜索、读取、探测")}, {"x", 470}, {"y", 260}},
+        QJsonObject{{"id", "model"}, {"title", QStringLiteral("模型决策")}, {"subtitle", QStringLiteral("规划下一步或结束")}, {"x", 690}, {"y", 260}},
+        QJsonObject{{"id", "tool"}, {"title", QStringLiteral("选择操作")}, {"subtitle", QStringLiteral("读取 / 编辑 / 命令 / 后台")}, {"x", 910}, {"y", 260}},
+        QJsonObject{{"id", "approval"}, {"title", QStringLiteral("风险审批")}, {"subtitle", QStringLiteral("路径、删除、移动、冲突")}, {"x", 1130}, {"y", 35}},
+        QJsonObject{{"id", "execute"}, {"title", QStringLiteral("执行与观察")}, {"subtitle", QStringLiteral("流式结果、退出码、差异")}, {"x", 1130}, {"y", 260}},
+        QJsonObject{{"id", "judge"}, {"title", QStringLiteral("判断是否继续")}, {"subtitle", QStringLiteral("目标完成？新办法？")}, {"x", 1350}, {"y", 260}},
+        QJsonObject{{"id", "finish"}, {"title", QStringLiteral("结束并回答")}, {"subtitle", QStringLiteral("完成或如实说明阻碍")}, {"x", 1570}, {"y", 80}},
+        QJsonObject{{"id", "retry"}, {"title", QStringLiteral("调整办法")}, {"subtitle", QStringLiteral("依据错误选择新路径")}, {"x", 1570}, {"y", 455}}
+    };
+    const QJsonArray edges{
+        QJsonObject{{"from", "start"}, {"to", "route"}},
+        QJsonObject{{"from", "route"}, {"to", "inspect"}},
+        QJsonObject{{"from", "route"}, {"to", "ask"}, {"label", QStringLiteral("需澄清")}},
+        QJsonObject{{"from", "ask"}, {"to", "model"}, {"label", QStringLiteral("已回答")}},
+        QJsonObject{{"from", "inspect"}, {"to", "model"}},
+        QJsonObject{{"from", "model"}, {"to", "tool"}},
+        QJsonObject{{"from", "tool"}, {"to", "execute"}, {"label", QStringLiteral("无需审批")}},
+        QJsonObject{{"from", "tool"}, {"to", "approval"}, {"label", QStringLiteral("需确认")}},
+        QJsonObject{{"from", "approval"}, {"to", "judge"}, {"label", QStringLiteral("批准/拒绝")}},
+        QJsonObject{{"from", "execute"}, {"to", "judge"}},
+        QJsonObject{{"from", "judge"}, {"to", "finish"}, {"label", QStringLiteral("完成/无可行办法")}},
+        QJsonObject{{"from", "judge"}, {"to", "retry"}, {"label", QStringLiteral("有新办法")}},
+        QJsonObject{{"from", "retry"}, {"to", "inspect"}, {"label", QStringLiteral("重新调查")}}
+    };
+    return {{"schemaVersion", 1}, {"nodes", nodes}, {"edges", edges}};
+}
+
 QVector<QJsonObject> orderedAgentNodes(const QJsonObject &definition) {
     const QJsonArray nodes = definition.value("nodes").toArray();
     const QJsonArray edges = definition.value("edges").toArray();

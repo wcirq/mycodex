@@ -7,6 +7,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
+#include <QJsonArray>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainterPath>
@@ -101,6 +102,8 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bo
         revision_ = saved.value("revision").toInt();
         rules_ = saved.value("rules").toObject();
     }
+    const QJsonObject flowReply = backend_.call("getExecutionFlow");
+    if (flowReply.value("ok").toBool()) definition_ = flowReply.value("result").toObject();
     draw(ThemeManager::instance().dark());
 }
 
@@ -113,20 +116,13 @@ void GeneralFlowDialog::draw(bool dark) {
     const QColor edge = dark ? QColor("#a9b9d6") : QColor("#516586");
     scene_->setBackgroundBrush(background);
     view_->setBackgroundBrush(background);
-    struct Node { const char *id; const char *title; const char *sub; int x; int y; };
-    const Node nodes[] = {
-        {"start", "收到任务", "用户输入或定时触发", 30, 260},
-        {"route", "理解与分流", "目标、约束、可用模型", 250, 260},
-        {"ask", "向用户澄清", "阻塞性歧义才提问", 470, 35},
-        {"inspect", "调查环境", "搜索、读取、探测", 470, 260},
-        {"model", "模型决策", "规划下一步或结束", 690, 260},
-        {"tool", "选择操作", "读取 / 编辑 / 命令 / 后台", 910, 260},
-        {"approval", "风险审批", "路径、删除、移动、冲突", 1130, 35},
-        {"execute", "执行与观察", "流式结果、退出码、差异", 1130, 260},
-        {"judge", "判断是否继续", "目标完成？新办法？", 1350, 260},
-        {"finish", "结束并回答", "完成或如实说明阻碍", 1570, 80},
-        {"retry", "调整办法", "依据错误选择新路径", 1570, 455}
-    };
+    const QJsonArray nodes = definition_.value("nodes").toArray();
+    const QJsonArray edges = definition_.value("edges").toArray();
+    QHash<QString, QJsonObject> nodeById;
+    for (const QJsonValue &value : nodes) {
+        const QJsonObject node = value.toObject();
+        nodeById.insert(node.value("id").toString(), node);
+    }
     descriptions_.insert("start", QStringLiteral("入口可以是用户对话或定时触发。每轮独立记录用户目标、项目上下文和运行事件。"));
     descriptions_.insert("route", QStringLiteral("确定任务目标、已有上下文、适用规则、模型连接和工作流。若缺少关键决定，走澄清分支。"));
     descriptions_.insert("ask", QStringLiteral("只有无法从项目或上下文推断的关键问题才暂停等待用户；收到回答后回到任务调查。"));
@@ -140,19 +136,20 @@ void GeneralFlowDialog::draw(bool dark) {
     descriptions_.insert("retry", QStringLiteral("根据上一轮错误更改方案，例如确认网络、代理或本地资源；不能原样无限重复。随后回到调查或模型决策。"));
     for (auto it = rules_.begin(); it != rules_.end(); ++it)
         if (it.value().isString() && !it.value().toString().isEmpty()) descriptions_.insert(it.key(), it.value().toString());
-    auto addNode = [&](const Node &node) {
-        auto *rect = scene_->addRect(node.x, node.y, 185, 84,
+    auto addNode = [&](const QJsonObject &node) {
+        const qreal x = node.value("x").toDouble(), y = node.value("y").toDouble();
+        auto *rect = scene_->addRect(x, y, 185, 84,
                                      QPen(edge, 1.5), QBrush(card));
         rect->setFlag(QGraphicsItem::ItemIsSelectable);
-        rect->setData(0, QString::fromLatin1(node.id));
-        auto *text = scene_->addText(QString::fromUtf8(node.title));
+        rect->setData(0, node.value("id").toString());
+        auto *text = scene_->addText(node.value("title").toString());
         text->setDefaultTextColor(ink);
         QFont font = text->font(); font.setBold(true); font.setPointSize(11); text->setFont(font);
-        text->setPos(node.x + 12, node.y + 8); text->setParentItem(rect);
-        auto *sub = scene_->addText(QString::fromUtf8(node.sub));
+        text->setPos(x + 12, y + 8); text->setParentItem(rect);
+        auto *sub = scene_->addText(node.value("subtitle").toString());
         sub->setDefaultTextColor(edge);
         font = sub->font(); font.setPointSize(9); sub->setFont(font);
-        sub->setPos(node.x + 12, node.y + 44); sub->setParentItem(rect);
+        sub->setPos(x + 12, y + 44); sub->setParentItem(rect);
     };
     auto line = [&](QPointF from, QPointF to, const QString &label = {}) {
         auto *path = scene_->addLine(QLineF(from, to), QPen(edge, 2));
@@ -165,24 +162,23 @@ void GeneralFlowDialog::draw(bool dark) {
             caption->setPos((from.x() + to.x()) / 2 - 28, (from.y() + to.y()) / 2 - 28);
         }
     };
-    // Main path and the branches are separated vertically for legibility.
-    line({215, 302}, {250, 302});
-    line({435, 302}, {470, 302});
-    line({655, 302}, {690, 302});
-    line({875, 302}, {910, 302});
-    line({1095, 302}, {1130, 302}, QStringLiteral("无需审批"));
-    line({1315, 302}, {1350, 302});
-    line({435, 280}, {470, 77}, QStringLiteral("需澄清"));
-    line({655, 77}, {690, 260}, QStringLiteral("已回答"));
-    line({1095, 280}, {1130, 77}, QStringLiteral("需确认"));
-    line({1315, 77}, {1350, 260}, QStringLiteral("批准/拒绝"));
-    line({1535, 280}, {1570, 122}, QStringLiteral("完成/无可行办法"));
-    line({1535, 324}, {1570, 497}, QStringLiteral("有新办法"));
-    // The loop returns to investigation without creating an infinite mandatory cycle.
-    scene_->addLine(1662, 539, 1662, 605, QPen(edge, 2))->setZValue(-1);
-    scene_->addLine(1662, 605, 562, 605, QPen(edge, 2))->setZValue(-1);
-    scene_->addLine(562, 605, 562, 344, QPen(edge, 2))->setZValue(-1);
-    for (const auto &node : nodes) addNode(node);
+    for (const QJsonValue &value : edges) {
+        const QJsonObject connection = value.toObject();
+        const QJsonObject source = nodeById.value(connection.value("from").toString());
+        const QJsonObject target = nodeById.value(connection.value("to").toString());
+        if (source.isEmpty() || target.isEmpty()) continue;
+        const qreal sx = source.value("x").toDouble(), sy = source.value("y").toDouble();
+        const qreal tx = target.value("x").toDouble(), ty = target.value("y").toDouble();
+        if (connection.value("from").toString() == "retry") {
+            const qreal bottom = qMax(sy + 150, ty + 345);
+            scene_->addLine(sx + 92, sy + 84, sx + 92, bottom, QPen(edge, 2))->setZValue(-1);
+            scene_->addLine(sx + 92, bottom, tx + 92, bottom, QPen(edge, 2))->setZValue(-1);
+            scene_->addLine(tx + 92, bottom, tx + 92, ty + 84, QPen(edge, 2))->setZValue(-1);
+            continue;
+        }
+        line({sx + 185, sy + 42}, {tx, ty + 42}, connection.value("label").toString());
+    }
+    for (const QJsonValue &value : nodes) addNode(value.toObject());
     scene_->setSceneRect(10, 10, 1770, 625);
     selectedNodeId_.clear();
     ruleEdit_->clear(); ruleEdit_->setEnabled(false);
