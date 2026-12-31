@@ -1,0 +1,33 @@
+# 构建、发布和运行时数据
+/.work/
+/works/
+build/
+out/
+dist/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.bak
+*.old
+*.orig
+*.rej
+*~
+
+# 凭据与本机配置
+.env
+.env.*
+!.env.example
+*.local.json
+*.sqlite
+*.sqlite-*
+*.db
+*.pem
+*.p12
+*.pfx
+*.key
+
+# 编辑器状态
+.vs/
+.idea/
+.vscode/

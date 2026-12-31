@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-label="跨平台 AI 编程工作台桌面版原型：左侧项目与会话，中间任务对话，右侧代码差异审批">
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", sans-serif; }
+      .title { fill: #edf2fa; font-size: 16px; font-weight: 700; }
+      .label { fill: #c9d3e0; font-size: 13px; }
+      .muted { fill: #8795a8; font-size: 12px; }
+      .small { fill: #9ba9ba; font-size: 11px; }
+      .mono { font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px; }
+      .line { stroke: #293545; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect width="1440" height="900" fill="#0e141c"/>
+  <rect width="1440" height="64" fill="#151d28"/>
+  <line x1="0" y1="63.5" x2="1440" y2="63.5" class="line"/>
+
+  <!-- 顶栏 -->
+  <rect x="18" y="17" width="30" height="30" rx="8" fill="#4c8dff"/>
+  <path d="M28 27h10M28 32h7M28 37h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+  <text x="60" y="38" class="title">编程工作台</text>
+  <rect x="245" y="11" width="316" height="42" rx="10" fill="#202b39" stroke="#344255"/>
+  <text x="261" y="37" class="label">▣  mycodex</text>
+  <text x="440" y="37" class="muted">main  ⌄</text>
+  <rect x="576" y="13" width="438" height="38" rx="9" fill="#202b39" stroke="#344255"/>
+  <text x="591" y="37" class="label">本任务 12.4k token · 项目今日预算 62%</text>
+  <rect x="1032" y="13" width="219" height="38" rx="9" fill="#202b39" stroke="#344255"/>
+  <circle cx="1050" cy="32" r="4" fill="#48c9a8"/>
+  <text x="1063" y="37" class="label">自定义 API · 模型 A</text>
+  <text x="1266" y="37" class="muted">连接正常</text>
+  <rect x="1365" y="15" width="52" height="34" rx="8" fill="#253245"/>
+  <text x="1375" y="37" class="label">设置</text>
+
+  <!-- 左栏 -->
+  <rect x="0" y="64" width="247" height="800" fill="#131b25"/>
+  <line x1="247.5" y1="64" x2="247.5" y2="864" class="line"/>
+  <text x="20" y="100" class="title">工作区</text>
+  <rect x="17" y="116" width="213" height="36" rx="8" fill="#26364b"/>
+  <text x="31" y="140" fill="#d9e8ff" font-size="13">＋  新建任务</text>
+
+  <text x="20" y="188" class="muted">会话</text>
+  <rect x="8" y="202" width="231" height="46" rx="8" fill="#25354d"/>
+  <rect x="8" y="210" width="3" height="30" rx="1" fill="#6aa2ff"/>
+  <text x="24" y="224" class="label">修复登录页校验</text>
+  <text x="24" y="241" class="small">运行中 · 2 分钟前</text>
+  <text x="23" y="279" class="label">给 API 添加重试</text>
+  <text x="23" y="299" class="small">昨天 · 已完成</text>
+  <text x="23" y="337" class="label">解释项目结构</text>
+  <text x="23" y="357" class="small">周一 · 已完成</text>
+
+  <line x1="17" y1="383.5" x2="230" y2="383.5" class="line"/>
+  <text x="20" y="415" class="muted">项目文件</text>
+  <text x="20" y="448" class="label">⌄  src</text>
+  <text x="38" y="477" class="label">⌄  auth</text>
+  <rect x="17" y="490" width="214" height="32" rx="6" fill="#1d2a39"/>
+  <text x="54" y="511" class="label">login.cpp</text>
+  <text x="54" y="542" class="label">session.cpp</text>
+  <text x="38" y="573" class="label">▸  ui</text>
+  <text x="20" y="604" class="label">▸  tests</text>
+  <text x="20" y="635" class="label">▤  CMakeLists.txt</text>
+  <line x1="17" y1="658" x2="230" y2="658" class="line"/>
+  <text x="20" y="687" class="muted">定时任务</text>
+  <text x="20" y="718" class="label">◷  每日检查构建</text>
+  <text x="20" y="739" class="small">下次 09:00 · 上次报告待查看</text>
+  <rect x="16" y="816" width="214" height="30" rx="7" fill="#1b2633"/>
+  <text x="29" y="836" class="muted">＋ 打开其他项目</text>
+
+  <!-- 中栏 -->
+  <rect x="248" y="64" width="739" height="800" fill="#101821"/>
+  <line x1="987.5" y1="64" x2="987.5" y2="864" class="line"/>
+  <text x="277" y="101" class="title">修复登录页校验</text>
+  <text x="277" y="123" class="muted">会话 #12 · 实现: 模型 A · 审阅: 模型 B · 待批准 1 项</text>
+  <rect x="815" y="82" width="137" height="30" rx="7" fill="#1e2c3d" stroke="#3d5269"/>
+  <text x="830" y="102" class="label">仅经批准执行</text>
+  <line x1="248" y1="143.5" x2="987" y2="143.5" class="line"/>
+
+  <!-- 用户气泡 -->
+  <rect x="463" y="165" width="487" height="73" rx="12" fill="#1f3046"/>
+  <text x="484" y="189" class="small">你 · 14:32</text>
+  <text x="484" y="215" fill="#e2eaf4" font-size="14">修复登录页空密码仍能提交的问题，并运行相关测试。</text>
+
+  <!-- 代理过程 -->
+  <rect x="276" y="259" width="674" height="52" rx="10" fill="#192431" stroke="#314153"/>
+  <circle cx="294" cy="285" r="5" fill="#47c6a6"/>
+  <text x="309" y="281" class="label">已读取</text>
+  <text x="309" y="299" class="muted">src/auth/login.cpp、tests/auth_test.cpp</text>
+  <text x="884" y="290" class="small">14:33</text>
+
+  <rect x="276" y="329" width="674" height="100" rx="10" fill="#192431" stroke="#314153"/>
+  <text x="296" y="353" class="small">执行计划</text>
+  <circle cx="303" cy="377" r="7" fill="#3ba889"/>
+  <text x="300" y="381" fill="#fff" font-size="10">✓</text>
+  <text x="321" y="382" class="label">定位密码校验与提交入口</text>
+  <circle cx="303" cy="403" r="7" fill="#dfad52"/>
+  <text x="300" y="407" fill="#1d2530" font-size="10">2</text>
+  <text x="321" y="408" class="label">修改校验并验证测试</text>
+
+  <rect x="276" y="449" width="674" height="155" rx="11" fill="#1b2939" stroke="#5277a5"/>
+  <rect x="276" y="449" width="4" height="155" rx="2" fill="#72a7ff"/>
+  <text x="298" y="476" fill="#d7e8ff" font-size="14" font-weight="700">等待你批准文件修改</text>
+  <text x="298" y="501" class="label">src/auth/login.cpp</text>
+  <text x="298" y="526" class="muted">提交前检查密码是否为空，并在界面显示错误。</text>
+  <text x="298" y="552" class="small">右侧显示完整差异 · 批准前不会写入文件</text>
+  <rect x="297" y="567" width="109" height="24" rx="6" fill="#2b405b"/>
+  <text x="309" y="584" fill="#c8dfff" font-size="12">查看 1 个文件 ↗</text>
+
+  <text x="278" y="639" class="muted">后续操作：修改通过后运行 tests/auth_test.cpp 对应测试</text>
+
+  <!-- 输入区 -->
+  <rect x="267" y="690" width="702" height="153" rx="14" fill="#1a2532" stroke="#3a5068"/>
+  <text x="290" y="724" fill="#b9c7d8" font-size="14">补充要求或继续提问…</text>
+  <line x1="286" y1="778" x2="950" y2="778" class="line"/>
+  <rect x="287" y="795" width="94" height="30" rx="7" fill="#263548"/>
+  <text x="300" y="815" class="label">＋ 添加文件</text>
+  <text x="397" y="815" class="muted">↵  Enter 发送 · Shift+Enter 换行</text>
+  <rect x="870" y="792" width="80" height="36" rx="8" fill="#3778dc"/>
+  <text x="892" y="816" fill="#fff" font-size="13">发送 ↑</text>
+
+  <!-- 右栏：差异审批 -->
+  <rect x="988" y="64" width="452" height="800" fill="#151f2a"/>
+  <text x="1011" y="99" class="title">变更审阅</text>
+  <text x="1372" y="99" class="muted">关闭 ×</text>
+  <line x1="988" y1="116.5" x2="1440" y2="116.5" class="line"/>
+  <text x="1012" y="143" fill="#d8eaff" font-size="13" font-weight="700">差异</text>
+  <text x="1086" y="143" class="muted">终端输出</text>
+  <text x="1181" y="143" class="muted">文件预览</text>
+  <line x1="1008" y1="153.5" x2="1067" y2="153.5" stroke="#6fa4ff" stroke-width="2"/>
+
+  <rect x="1005" y="171" width="418" height="48" rx="8" fill="#202d3c"/>
+  <text x="1020" y="190" fill="#dce7f4" class="mono">src/auth/login.cpp</text>
+  <text x="1020" y="207" class="small">修改 1 个文件  ·  +5  −1</text>
+  <text x="1370" y="199" class="muted">⌄</text>
+
+  <rect x="1005" y="233" width="418" height="412" rx="8" fill="#101821" stroke="#314051"/>
+  <rect x="1006" y="234" width="416" height="33" rx="7" fill="#1d2a37"/>
+  <text x="1018" y="255" fill="#95abc3" class="mono">@@ submitLogin() @@</text>
+  <text x="1018" y="292" fill="#6e8297" class="mono">21</text>
+  <text x="1051" y="292" fill="#c9d6e4" class="mono">auto password = ui.password();</text>
+  <rect x="1006" y="308" width="416" height="29" fill="#3b2630"/>
+  <text x="1018" y="328" fill="#f29aa1" class="mono">−  if (username.isEmpty()) {</text>
+  <rect x="1006" y="338" width="416" height="29" fill="#193d37"/>
+  <text x="1018" y="358" fill="#94dec0" class="mono">+  if (username.isEmpty() ||</text>
+  <rect x="1006" y="368" width="416" height="29" fill="#193d37"/>
+  <text x="1018" y="388" fill="#94dec0" class="mono">+      password.isEmpty()) {</text>
+  <rect x="1006" y="398" width="416" height="29" fill="#193d37"/>
+  <text x="1018" y="418" fill="#94dec0" class="mono">+    showValidationError();</text>
+  <rect x="1006" y="428" width="416" height="29" fill="#193d37"/>
+  <text x="1018" y="448" fill="#94dec0" class="mono">+    return;</text>
+  <rect x="1006" y="458" width="416" height="29" fill="#193d37"/>
+  <text x="1018" y="478" fill="#94dec0" class="mono">+  }</text>
+  <text x="1018" y="519" fill="#6e8297" class="mono">28</text>
+  <text x="1051" y="519" fill="#c9d6e4" class="mono">sendLogin(username, password);</text>
+  <line x1="1007" y1="550" x2="1421" y2="550" class="line"/>
+  <text x="1020" y="576" class="small">审批目标</text>
+  <text x="1020" y="599" class="label">仅写入上述文件的当前提议</text>
+  <text x="1020" y="621" class="small">文件若在审批期间变化，将重新生成差异。</text>
+
+  <rect x="1005" y="662" width="418" height="70" rx="9" fill="#202c39"/>
+  <text x="1021" y="688" class="label">本次权限</text>
+  <text x="1021" y="712" class="muted">工作区写入 · 批准一次 · 命令仍需单独批准</text>
+  <rect x="1005" y="751" width="126" height="42" rx="9" fill="#273545" stroke="#4a6077"/>
+  <text x="1052" y="778" fill="#d2deeb" font-size="14">拒绝</text>
+  <rect x="1143" y="751" width="280" height="42" rx="9" fill="#3d82e5"/>
+  <text x="1226" y="778" fill="#fff" font-size="14" font-weight="700">批准本次修改</text>
+  <text x="1008" y="821" class="small">审批决定会记录在当前会话中。</text>
+
+  <!-- 状态栏 -->
+  <rect x="0" y="864" width="1440" height="36" fill="#111923"/>
+  <line x1="0" y1="864.5" x2="1440" y2="864.5" class="line"/>
+  <text x="20" y="887" class="small">●  本地工作区</text>
+  <text x="158" y="887" class="small">main</text>
+  <text x="263" y="887" class="small">权限：每次写入及命令均需批准</text>
+  <text x="1060" y="887" class="small">模型 A · 已接收 12.4k tokens</text>
+  <text x="1357" y="887" class="small">UTF-8</text>
+</svg>
