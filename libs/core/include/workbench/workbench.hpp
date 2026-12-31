@@ -75,6 +75,8 @@ public:
     bool deleteProvider(const QString &id);
     QJsonObject importAttachment(const QString &sessionId, const QString &fileName,
                                  const QByteArray &bytes, const QString &mime);
+    // Attach an idle worker to the owning backend's in-memory credentials.
+    void shareTemporaryKeysFrom(const Workbench &owner) { temporaryKeys_ = owner.temporaryKeys_; }
     void setTemporaryKey(const QString &providerId, const QString &key);
     bool setProviderKey(const QString &providerId, const QString &key, bool persist);
     bool clearProviderKey(const QString &providerId);
@@ -226,7 +228,8 @@ private:
     qint64 activeAgentInputTokens_ = 0;
     qint64 activeAgentOutputTokens_ = 0;
     bool activeAgentUsageKnown_ = true;
-    QHash<QString, QString> temporaryKeys_;
+    using TemporaryKeys = QHash<QString, QString>;
+    std::shared_ptr<TemporaryKeys> temporaryKeys_ = std::make_shared<TemporaryKeys>();
     QVector<ToolCall> remainingTools_;
     Pending pending_;
     QByteArray pendingHash_;

@@ -9,10 +9,13 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTabWidget;
 
 class CapabilityDialog final : public QDialog {
 public:
     explicit CapabilityDialog(BackendClient &backend, QWidget *parent = nullptr, bool fromWorkflow = false);
+    void focusModels(const QString &providerId = {});
+    QString selectedProviderId() const { return chosenModel_; }
     void reject() override;
 private:
     bool reload();
@@ -27,7 +30,10 @@ private:
     void deleteSource();
     void applyFilter();
     void updateSelection();
-    void refreshModels();
+    void refreshModels(const QString &preferred = {});
+    void filterModels(const QString &preferred = {});
+    void updateModelActions();
+    void testModel();
     void editModel(bool create);
     void toggleModel();
     void deleteModel();
@@ -37,6 +43,13 @@ private:
     BackendClient &backend_;
     QTableWidget *table_ = nullptr;
     QTableWidget *models_ = nullptr;
+    QTabWidget *tabs_ = nullptr;
+    QLineEdit *modelSearch_ = nullptr;
+    QComboBox *modelFilter_ = nullptr;
+    QLabel *modelDetail_ = nullptr, *modelStatus_ = nullptr;
+    QPushButton *modelUse_ = nullptr, *modelEdit_ = nullptr, *modelTest_ = nullptr;
+    QPushButton *modelToggle_ = nullptr, *modelRemove_ = nullptr;
+    QString chosenModel_, testingModel_, testName_;
     QTableWidget *agents_ = nullptr;
     QTableWidget *builtins_ = nullptr;
     QComboBox *filter_ = nullptr;

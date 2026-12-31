@@ -24,6 +24,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPainter>
 #include <QPalette>
@@ -234,6 +236,13 @@ int main(int argc, char **argv) {
     mark("application");
     QApplication::setOrganizationName("Workbench Test");
     QApplication::setApplicationName("Workflow Desktop Test");
+    const auto capture=[&](QWidget *view,const QString &name) {
+        const auto dir=qEnvironmentVariable("WORKBENCH_CHAT_SCREENSHOTS");
+        if (!dir.isEmpty()) {
+            app.processEvents();
+            check(QDir().mkpath(dir) && view->grab().save(dir+"/"+name+".png"),"chat screenshot");
+        }
+    };
 
     QTemporaryDir temp;
     check(temp.isValid(), "temporary UI profile");
@@ -291,6 +300,14 @@ int main(int argc, char **argv) {
                                       : requests == 4 ? "requesting command"
                                       : "delivery complete";
             QJsonObject message{{"role", "assistant"}, {"content", QString::fromLatin1(answer)}};
+            if (requests==3)
+                message.insert("content",QStringLiteral("已检查项目目录。界面、任务执行和工作流配置分开维护。\n\n"
+                    "## 从哪里开始阅读\n\n"
+                    "- **桌面交互**  从 `MainWindow` 查看对话和输入框。\n"
+                    "- **任务执行**  在后端跟踪模型请求和工具结果。\n"
+                    "- **工作流**  按节点和连线查看一次任务的实际路径。\n\n"
+                    "可以从终端查看当前配置。\n\n```shell\nworkbench workflow show global\n```\n\n"
+                    "本次只读取了目录，没有修改文件。"));
             if (requests == 1)
                 message.insert("tool_calls", QJsonArray{QJsonObject{
                     {"id", "list-1"}, {"type", "function"},
@@ -345,7 +362,7 @@ int main(int argc, char **argv) {
     BackendClient backend;
     check(backend.start(temp.path() + "/data"), "start desktop backend");
     mark("backend");
-    const QJsonObject created = backend.call("addProject", {{"path", projectPath}, {"name", "UI flow"}});
+    const QJsonObject created = backend.call("addProject", {{"path", projectPath}, {"name", "mycodex"}});
     check(created.value("ok").toBool() && !created.value("result").toString().isEmpty(), "create UI project");
     const QString projectId = created.value("result").toString();
     const QString systemSentinel = QStringLiteral("MODEL_CALL_SYSTEM_SENTINEL: use the project rules for this task.");
@@ -359,7 +376,7 @@ int main(int argc, char **argv) {
     check(providerReply.value("ok").toBool(), "create local mock provider");
     const QString providerId = providerReply.value("result").toString();
     const QJsonObject sessionReply = backend.call("addSession", {{"projectId", projectId},
-                                                              {"title", "Workflow trace"}, {"providerId", providerId}});
+                                                              {"title", "了解项目结构"}, {"providerId", providerId}});
     check(sessionReply.value("ok").toBool(), "create workflow session");
     const QString sessionId = sessionReply.value("result").toString();
     check(!providerId.isEmpty() && !sessionId.isEmpty(), "mock provider and session IDs");
@@ -368,6 +385,17 @@ int main(int argc, char **argv) {
     window.show();
     app.processEvents();
     mark("mainwindow");
+    capture(&window,"welcome");
+    auto *menu=window.findChild<QMenu *>("appSettingsMenu");
+    check(menu,"settings menu exists");
+    for (auto *a:menu->actions())
+        check(!a->text().contains("模型连接") && !a->text().contains("测试当前连接"),"model management has one home");
+    auto *filter=window.findChild<QLineEdit *>("sessionSearch");
+    auto *tree=window.findChild<QTreeWidget *>("navigation");
+    check(filter && tree && tree->topLevelItemCount()>0,"session filter available");
+    filter->setText("missing_search_fixture"); check(tree->topLevelItem(0)->isHidden(),"filter hides unmatched projects");
+    filter->setText("项目结构"); check(!tree->topLevelItem(0)->isHidden(),"filter finds conversation by title");
+    filter->clear();
     auto *textOnlyScreenshot = window.findChild<QPushButton *>("screenshotButton");
     auto *textOnlyAttachment = window.findChild<QPushButton *>("attachButton");
     check(textOnlyScreenshot && !textOnlyScreenshot->isEnabled() && textOnlyAttachment && textOnlyAttachment->isEnabled(),
@@ -382,6 +410,39 @@ int main(int argc, char **argv) {
     check(resources && resources->isVisible() && resourceTabs && resourceTabs->count() == 4
           && resourceTable && resourceTable->rowCount() >= 1,
           "resource center lists search sources, builtins, models and agents");
+    auto *manage=window.findChild<QPushButton *>("manageModels");
+    check(manage,"direct model shortcut");
+    manage->click(); app.processEvents();
+    auto *newModel=resources->findChild<QPushButton *>("addModelButton");
+    check(resourceTabs->currentIndex()==2 && newModel && newModel->isVisible(),"model shortcut focuses existing capability center");
+    capture(resources,"models");
+    auto *modelTable=resources->findChild<QTableWidget *>("resourceModelsTable");
+    check(modelTable && !modelTable->findItems("本地 Ollama",Qt::MatchExactly).isEmpty(),
+          "built-in Ollama connection is recognizable in older databases");
+    QTimer::singleShot(0,resources,[&]{
+        auto *d=resources->findChild<QDialog *>("modelConnectionDialog");
+        check(d && d->isVisible(),"model editor opens");
+        auto *platform=d->findChild<QComboBox *>("modelPlatform");
+        auto *modality=d->findChild<QComboBox *>("modelModality");
+        auto *preset=d->findChild<QComboBox *>("modelPreset");
+        auto *credential=d->findChild<QComboBox *>("modelCredentialRef");
+        check(platform && modality && preset && credential && platform->currentData()=="zhizengzeng"
+              && platform->findData("aggregator")>=0 && platform->findData("ollama")>=0
+              && credential->currentText()=="zhizengzeng:default","aggregate provider and shared key available");
+        modality->setCurrentIndex(modality->findData("video"));
+        check(preset->count()>1,"video model presets");
+        preset->setCurrentIndex(1);
+        check(preset->currentData().toJsonObject().value("modalities").toArray().contains("video")
+              && !d->findChild<QLineEdit *>("modelId")->text().isEmpty(),"modality applies a catalog model");
+        capture(d,"model-editor");
+        platform->setCurrentIndex(platform->findData("ollama"));
+        check(credential->currentText().isEmpty() && d->findChild<QComboBox *>("modelProtocol")->currentData()=="ollama"
+              && d->findChild<QLineEdit *>("modelUrl")->text()=="http://127.0.0.1:11434",
+              "switching to Ollama drops the aggregator slot and selects local settings");
+        d->reject();
+    });
+    newModel->click();
+    check(requests==0,"opening the catalog never starts a model call");
     resources->close();
     auto *themeSystem = window.findChild<QAction *>("themeSystemAction");
     auto *themeDark = window.findChild<QAction *>("themeDarkAction");
@@ -510,7 +571,7 @@ int main(int argc, char **argv) {
         completedLoop.quit();
     });
     const QJsonObject startReply = backend.call("start", {{"sessionId", sessionId},
-                                                          {"prompt", "inspect and deliver"},
+                                                          {"prompt", QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？")},
                                                           {"providerId", providerId}});
     check(startReply.value("ok").toBool(), "start two-agent workflow over RPC");
     const QString turnId = startReply.value("result").toObject().value("turnId").toString();
@@ -521,9 +582,37 @@ int main(int argc, char **argv) {
     check(submittedRequests.size() == 3
               && submittedRequests.first().value("messages").toArray().first().toObject().value("content").toString().contains(systemSentinel)
               && submittedRequests.first().value("messages").toArray().first().toObject().value("content").toString().contains(QStringLiteral("测试通用结束条件"))
-              && submittedRequests.first().value("messages").toArray().at(1).toObject().value("content") == "inspect and deliver",
+              && submittedRequests.first().value("messages").toArray().at(1).toObject().value("content") == QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？"),
           "mock received project system context and user question");
     mark("workflow turn completed");
+    auto *transcript=window.findChild<QTextBrowser *>("chatView");
+    check(transcript && waitUntil([&]{return transcript->toPlainText().contains("从哪里开始阅读")
+                  && transcript->toPlainText().contains("分支到新聊天");}),"reply and actions visible");
+    check(!transcript->toPlainText().contains("exploration complete") &&
+          !transcript->toPlainText().contains("## 从哪里开始阅读"),"handoff folded and markdown rendered");
+    capture(&window,"chat");
+    {
+        const auto code=transcript->document()->find("workbench workflow show global");
+        check(!code.isNull(),"markdown code block exists");
+        const QPoint position(transcript->viewport()->width()-62,transcript->cursorRect(code).top()-18);
+        for (auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type,position,transcript->viewport()->mapToGlobal(position),Qt::LeftButton,
+                              type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(transcript->viewport(),&click);
+        }
+        check(QGuiApplication::clipboard()->text().trimmed()=="workbench workflow show global","copy only the code");
+    }
+    transcript->anchorClicked(QUrl("workbench://turn/"+turnId));
+    check(transcript->toPlainText().contains("exploration complete") && transcript->toPlainText().contains("列出项目文件"),
+          "expand turn to see agent handoff and tool");
+    capture(&window,"expanded");
+    transcript->anchorClicked(QUrl("workbench://turn/"+turnId));
+    themeLight->trigger();
+    capture(&window,"light");
+    window.resize(860,640);
+    capture(&window,"small");
+    window.resize(1320,850);
+    themeDark->trigger();
 
     const QJsonArray storedEvents = backend.call("events", {{"sessionId", sessionId}}).value("result").toArray();
     const QJsonArray savedNodes = definition.value("nodes").toArray();
@@ -611,7 +700,7 @@ int main(int argc, char **argv) {
         check(modelSnapshotReply.value("ok").toBool(), "model call request snapshot available through RPC");
         const QJsonObject modelSnapshot = modelSnapshotReply.value("result").toObject();
         check(modelSnapshot.value("systemPrompt").toString().contains(systemSentinel)
-                  && modelSnapshot.value("turnPrompt") == "inspect and deliver"
+                  && modelSnapshot.value("turnPrompt") == QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？")
                   && modelSnapshot.value("model") == "ui-mock-model",
               "model call snapshot retains its actual system context, original question and model");
         check(capturedRequest(backend, modelItemId) == submittedRequests.at(agent == 0 ? 0 : 2),
@@ -623,7 +712,7 @@ int main(int argc, char **argv) {
               "model node renders readable prompt, answer and model information");
         if (agent == 0) {
             check(modelSnapshot.value("latestInputRole") == "user"
-                      && modelSnapshot.value("latestInput") == "inspect and deliver"
+                      && modelSnapshot.value("latestInput") == QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？")
                       && detail->toPlainText().contains("checking workspace"),
                   "first model call shows the actual user question and returned answer");
             auto *fullCallButton = historyEditor->findChild<QPushButton *>("fullModelCallButton");
@@ -645,7 +734,7 @@ int main(int argc, char **argv) {
                       && beautify && showRaw && copyRaw,
                   "full model call opens four readable detail pages");
             check(systemPage->toPlainText().contains(systemSentinel)
-                      && questionPage->toPlainText().contains("inspect and deliver")
+                      && questionPage->toPlainText().contains(QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？"))
                       && answerPage->toPlainText().contains("checking workspace")
                       && QJsonDocument::fromJson(requestPage->toPlainText().toUtf8()).object() == submittedRequests.at(0),
                   "full call pages show the actual prompt, question, response and sent request");
@@ -692,7 +781,7 @@ int main(int argc, char **argv) {
         } else {
             check(modelSnapshot.value("latestInputRole") == "user"
                       && modelSnapshot.value("latestInput").toString().contains("exploration complete")
-                      && detail->toPlainText().contains("delivery complete"),
+                      && detail->toPlainText().contains("从哪里开始阅读"),
                   "second agent model detail shows the real handoff input and returned answer");
         }
         back->click();
@@ -735,6 +824,14 @@ int main(int argc, char **argv) {
     auto *reviewDetails = window.findChild<QPlainTextEdit *>("reviewDetails");
     check(reviewPanel && reviewPanel->isVisible() && reviewTitle && reviewDetails,
           "approval review card is visible in the conversation");
+    capture(&window,"approval");
+    window.resize(860,640);
+    app.processEvents();
+    capture(&window,"approval-small");
+    const auto *narrowHint = reviewPanel->findChild<QLabel *>("approvalScopeHint");
+    check(narrowHint && reviewDetails->geometry().bottom() < narrowHint->geometry().top(),
+          "narrow approval card keeps the scope notice clear of the command preview");
+    window.resize(1320,850);
     check(reviewTitle->text().contains(QStringLiteral("待批准运行命令"))
               && reviewDetails->toPlainText().contains("echo SHOULD_NOT_RUN > denied-marker.txt")
               && reviewDetails->toPlainText().contains(projectPath)

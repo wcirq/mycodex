@@ -11,6 +11,12 @@
 #include <QVector>
 
 class QComboBox;
+class ConversationView;
+class QLineEdit;
+class QStackedWidget;
+class QScrollArea;
+class QTabWidget;
+class QTreeWidgetItem;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
@@ -60,8 +66,13 @@ private:
     void renameSession(const QString &id, const QString &currentTitle);
     void deleteSession(const QString &id, const QString &title);
     void addSchedule();
-    void configureProvider(bool createNew = false);
-    void testSelectedProvider();
+    void openCapabilities(bool models);
+    void filterNavigation();
+    void toggleSidebar(bool visible);
+    void updateWelcome();
+    void setConversationHeading(QTreeWidgetItem *item);
+    void adjustComposer();
+    void resizeEvent(QResizeEvent *event) override;
     void editPrompts();
     void sendMessage();
     void stageFile(const QString &path);
@@ -93,6 +104,9 @@ private:
     QHash<QString, QVector<DraftAttachment>> attachmentDrafts_;
     QHash<QString, int> approvalDrafts_;
     QHash<QString, QJsonObject> providerProfiles_;
+    QSet<QString> collapsedProjects_;
+    QHash<QString,QString> replyTexts_;
+    QString currentProjectName_;
     QJsonObject pending_;
     struct TurnDisplay {
         QString id;
@@ -102,6 +116,7 @@ private:
         QVector<QString> itemIds;
         QString routeName;
         QStringList decisions;
+        QString startedAt, finishedAt;
     };
     QJsonArray messages_;
     QJsonArray jobs_;
@@ -117,7 +132,20 @@ private:
     QTreeWidget *navigation_ = nullptr;
     QListWidget *files_ = nullptr;
     QListWidget *schedules_ = nullptr;
-    QTextBrowser *chat_ = nullptr;
+    ConversationView *chat_ = nullptr;
+    QStackedWidget *pages_ = nullptr;
+    QWidget *sidebar_ = nullptr;
+    QWidget *welcome_ = nullptr;
+    QTabWidget *tabs_ = nullptr;
+    QLineEdit *search_ = nullptr;
+    QLabel *projectCrumb_ = nullptr;
+    QLabel *welcomeTitle_ = nullptr;
+    QLabel *welcomeText_ = nullptr;
+    QWidget *suggestions_ = nullptr;
+    QPushButton *setupButton_ = nullptr;
+    QPushButton *expandSidebar_ = nullptr;
+    QPushButton *modelSettingsButton_ = nullptr;
+    QScrollArea *attachmentScroll_ = nullptr;
     QPlainTextEdit *composer_ = nullptr;
     QWidget *attachmentStrip_ = nullptr;
     QLabel *attachmentWarning_ = nullptr;

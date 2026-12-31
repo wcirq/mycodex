@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QUuid>
 
 namespace { void check(bool condition, const char *message) { if (!condition) { fprintf(stderr, "%s\n", message); exit(1); } } }
 
@@ -99,5 +100,22 @@ int main(int argc, char **argv) {
     check(client.call("sessions", {{"projectId", projectId}}).value("result").toArray().isEmpty(),
           "project session cascade rpc");
     check(QDir(temp.path() + "/moved").exists(), "project files survive rpc delete");
+    // Only synthetic in-memory values, in unique, test-owned slots. No model request.
+    const auto slot=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto addModel=[&](QString name,QString ref,QString id={}) {
+        const QJsonObject config{{"id",id},{"name",name},{"model",name},{"kind","openai"},
+              {"url","http://127.0.0.1:1/v1"},{"credentialRef",ref},{"platformId","aggregator"}};
+        const auto reply=client.call("saveProvider",{{"provider",config}});
+        check(reply.value("ok").toBool(),"save aggregate model");
+        return reply.value("result").toString();
+    };
+    auto source=[&](const QString &id){return client.call("keySource",{{"providerId",id}}).value("result").toString();};
+    const auto first=addModel("model-A",slot), second=addModel("model-B",slot);
+    check(client.call("setProviderKey",{{"providerId",first},{"key","in-memory-fixture"},{"persist",false}})
+              .value("ok").toBool() && source(first)=="session" && source(second)=="session","shared in-memory slot");
+    check(addModel("model-A",slot+"-independent",first)==first && source(first)=="missing" && source(second)=="session",
+          "moving one model leaves the shared key with its original slot");
+    check(client.call("clearProviderKey",{{"providerId",second}}).value("ok").toBool()
+              && source(second)=="missing" && source(first)=="missing","clearing shared slot");
     return 0;
 }

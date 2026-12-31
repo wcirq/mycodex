@@ -1,5 +1,6 @@
 #include "capability_dialog.hpp"
 #include "backend_client.hpp"
+#include "model_connection_dialog.hpp"
 #include "workflow_designer.hpp"
 
 #include <QCheckBox>
@@ -284,8 +285,9 @@ CapabilityDialog::CapabilityDialog(BackendClient &backend, QWidget *parent, bool
     auto *heading = new QLabel("能力中心", this);
     heading->setStyleSheet("font-size:20px;font-weight:700;");
     layout->addWidget(heading);
-    layout->addWidget(note("在这里连接工具和知识源，在工作流中分配给智能体。修改从下一回合生效。", this));
+    layout->addWidget(note("管理模型、工具与知识源，在工作流中分配给智能体。", this));
     auto *tabs = new QTabWidget(this);
+    tabs_ = tabs;
     tabs->setObjectName("resourceTabs");
     layout->addWidget(tabs, 1);
     auto *sourcePage = new QWidget(tabs);
@@ -346,19 +348,57 @@ CapabilityDialog::CapabilityDialog(BackendClient &backend, QWidget *parent, bool
 
     auto *modelPage = new QWidget(tabs);
     auto *modelLayout = new QVBoxLayout(modelPage);
-    modelLayout->addWidget(note("模型连接单独保存。停用后依赖此连接的会话和工作流需要切换到其他模型。", modelPage));
-    models_ = makeTable(modelPage, "resourceModelsTable", {"名称", "模型 ID", "协议 / 平台", "状态"}, 1);
-    models_->setColumnWidth(0, 200);
-    models_->setColumnWidth(2, 225);
+    modelLayout->setSpacing(10);
+    auto *modelFilters = new QHBoxLayout;
+    modelFilter_ = new QComboBox;
+    modelFilter_->setObjectName("modelListModality");
+    ModelUi::populateFilter(modelFilter_);
+    modelSearch_ = new QLineEdit;
+    modelSearch_->setObjectName("modelSearch");
+    modelSearch_->setClearButtonEnabled(true);
+    modelSearch_->setPlaceholderText("搜索连接名称、模型 ID、平台或协议");
+    auto *newModel = new QPushButton("＋ 新增模型连接");
+    newModel->setAutoDefault(false);
+    newModel->setObjectName("addModelButton");
+    newModel->setProperty("primary", true);
+    modelFilters->addWidget(modelFilter_);
+    modelFilters->addWidget(modelSearch_,1);
+    modelFilters->addWidget(newModel);
+    modelLayout->addLayout(modelFilters);
+    models_ = makeTable(modelPage,"resourceModelsTable",{"连接名称","模型 ID","接入平台","输入能力","状态"},1);
+    models_->setColumnWidth(0,210);
+    models_->setColumnWidth(2,150);
+    models_->setColumnWidth(3,155);
+    models_->setColumnWidth(4,90);
+    models_->verticalHeader()->setDefaultSectionSize(43);
+    models_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+    models_->horizontalHeader()->setMinimumHeight(36);
     modelLayout->addWidget(models_, 1);
+    modelDetail_ = note({}, modelPage);
+    modelDetail_->setObjectName("modelDetail");
+    modelDetail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    modelLayout->addWidget(modelDetail_);
+    modelStatus_ = note({}, modelPage);
+    modelStatus_->setObjectName("modelTestStatus");
+    modelStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    modelLayout->addWidget(modelStatus_);
     auto *modelActions = new QHBoxLayout;
-    auto *newModel = new QPushButton(QStringLiteral("新增模型"), modelPage);
-    auto *editModelButton = new QPushButton(QStringLiteral("编辑模型"), modelPage);
-    auto *toggleModelButton = new QPushButton(QStringLiteral("启用 / 停用"), modelPage);
-    auto *deleteModelButton = new QPushButton(QStringLiteral("删除模型"), modelPage);
-    modelActions->addWidget(newModel); modelActions->addWidget(editModelButton);
-    modelActions->addWidget(toggleModelButton); modelActions->addWidget(deleteModelButton);
-    modelActions->addStretch(); modelLayout->addLayout(modelActions);
+    auto action = [&](const QString &text, const char *id) {
+        auto *button = new QPushButton(text,modelPage);
+        button->setObjectName(id);
+        button->setAutoDefault(false);
+        modelActions->addWidget(button);
+        return button;
+    };
+    modelEdit_ = action("编辑","editModelButton");
+    modelTest_ = action("测试连接","testModelButton");
+    modelTest_->setToolTip("发送一条测试请求，服务商可能计费。");
+    modelToggle_ = action("停用","toggleModelButton");
+    modelRemove_ = action("删除","deleteModelButton");
+    modelActions->addStretch();
+    modelUse_ = action("在对话中使用","useModelButton");
+    modelUse_->setVisible(!fromWorkflow);
+    modelLayout->addLayout(modelActions);
     tabs->addTab(modelPage, QStringLiteral("模型连接"));
 
     auto *agentPage = new QWidget(tabs);
@@ -406,22 +446,34 @@ CapabilityDialog::CapabilityDialog(BackendClient &backend, QWidget *parent, bool
         if (item->column() == 2) updateStatus();
     });
     connect(newModel, &QPushButton::clicked, this, [this]() { editModel(true); });
-    connect(editModelButton, &QPushButton::clicked, this, [this]() { editModel(false); });
-    connect(toggleModelButton, &QPushButton::clicked, this, [this]() { toggleModel(); });
-    connect(deleteModelButton, &QPushButton::clicked, this, [this]() { deleteModel(); });
+    connect(modelEdit_, &QPushButton::clicked, this, [this]() { editModel(false); });
+    connect(modelToggle_, &QPushButton::clicked, this, &CapabilityDialog::toggleModel);
+    connect(modelRemove_, &QPushButton::clicked, this, &CapabilityDialog::deleteModel);
+    connect(modelSearch_, &QLineEdit::textChanged, this, [this]() { filterModels(); });
+    connect(modelFilter_, &QComboBox::currentIndexChanged, this, [this]() { filterModels(); });
+    connect(modelUse_, &QPushButton::clicked, this, [this]() {
+        const auto item=objectAt(models_,models_->currentRow());
+        if (item.isEmpty() || !item.value("enabled").toBool(true) || !confirmPending()) return;
+        chosenModel_ = item.value("id").toString();
+        accept();
+    });
+    connect(modelTest_, &QPushButton::clicked,this,&CapabilityDialog::testModel);
+    connect(&backend_,&RpcClient::eventReceived,this,[this](const QString &name,const QJsonObject &data){
+        if (name!="providerTest" || testingModel_.isEmpty() || data.value("providerId")!=testingModel_) return;
+        testingModel_.clear();
+        const auto result = data.value("success").toBool() ? "测试成功" : "测试失败";
+        const auto detail = data.value("message").toString().simplified();
+        modelStatus_->setText(testName_ + "  ·  " + result + "  ·  " + detail.left(240));
+        modelStatus_->setToolTip(detail.toHtmlEscaped());
+        updateModelActions();
+    },Qt::QueuedConnection);
     connect(models_, &QTableWidget::cellDoubleClicked, this, [this]() { editModel(false); });
     connect(tabs, &QTabWidget::currentChanged, this, [this](int tab) {
         if (tab == 2) refreshModels();
         if (tab == 3) refreshAgents();
+        updateStatus();
     });
-    auto updateModelActions = [=, this]() {
-        const bool selected = models_->currentRow() >= 0;
-        editModelButton->setEnabled(selected);
-        toggleModelButton->setEnabled(selected);
-        deleteModelButton->setEnabled(selected);
-    };
-    connect(models_, &QTableWidget::currentCellChanged, this, updateModelActions);
-    updateModelActions();
+    connect(models_, &QTableWidget::currentCellChanged, this, &CapabilityDialog::updateModelActions);
     updateSelection();
     updateStatus();
     reload();
@@ -459,8 +511,12 @@ QJsonObject CapabilityDialog::draft() const {
 }
 void CapabilityDialog::updateStatus() {
     save_->setEnabled(revision_ >= 0 && draft() != baseline_);
+    const bool models = tabs_->currentIndex()==2;
+    save_->setVisible(!models || save_->isEnabled());
+    save_->setText(models ? "保存工具与知识源" : "保存配置");
     status_->setText(revision_ < 0 ? "配置未加载，请重新加载。"
-        : save_->isEnabled() ? "能力与内置工具有未保存的修改" : QString("能力版本 %1 · 已同步").arg(revision_));
+        : save_->isEnabled() ? "能力与内置工具有未保存的修改"
+        : models ? "模型连接单独保存，无需再次保存配置。" : QString("能力版本 %1 · 已同步").arg(revision_));
 }
 bool CapabilityDialog::save() {
     if (!save_->isEnabled()) return true;
@@ -610,107 +666,153 @@ void CapabilityDialog::updateSelection() {
     detail_->setText(purpose);
 }
 
-void CapabilityDialog::refreshModels() {
-    models_->setRowCount(0);
-    const QJsonObject reply = backend_.call("providers");
-    if (!reply.value("ok").toBool()) {
-        status_->setText("加载模型失败 · " + reply.value("error").toString());
-        return;
-    }
-    for (const QJsonValue &value : reply.value("result").toArray()) {
-        const QJsonObject model = value.toObject();
-        const int row = models_->rowCount(); models_->insertRow(row);
-        setCell(models_, row, 0, model.value("name").toString());
-        models_->item(row, 0)->setData(Qt::UserRole, model);
-        setCell(models_, row, 1, model.value("model").toString());
-        setCell(models_, row, 2, model.value("kind").toString() + " / " + model.value("platformId").toString());
-        setCell(models_, row, 3, model.value("enabled").toBool(true) ? QStringLiteral("已启用") : QStringLiteral("已停用"));
-    }
-    if (models_->rowCount() > 0) models_->selectRow(0);
-}
-void CapabilityDialog::editModel(bool create) {
-    QJsonObject existing;
-    if (!create && models_->currentRow() >= 0)
-        existing = models_->item(models_->currentRow(), 0)->data(Qt::UserRole).toJsonObject();
-    if (!create && existing.isEmpty()) return;
-    QDialog dialog(this); dialog.setWindowTitle(create ? QStringLiteral("新增模型连接") : QStringLiteral("编辑模型连接"));
-    dialog.resize(520, 560);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *form = new QFormLayout;
-    auto *name = new QLineEdit(existing.value("name").toString(), &dialog);
-    auto *kind = new QComboBox(&dialog); kind->addItems({"openai", "anthropic", "ollama"});
-    kind->setCurrentText(existing.value("kind").toString("openai"));
-    auto *url = new QLineEdit(existing.value("url").toString(), &dialog);
-    auto *model = new QLineEdit(existing.value("model").toString(), &dialog);
-    auto *platform = new QLineEdit(existing.value("platformId").toString("custom"), &dialog);
-    auto *credential = new QLineEdit(existing.value("credentialRef").toString(), &dialog);
-    auto *keyEnv = new QLineEdit(existing.value("keyEnv").toString(), &dialog);
-    auto *key = new QLineEdit(&dialog); key->setEchoMode(QLineEdit::Password);
-    key->setPlaceholderText("保存在系统凭据库，留空保留原密钥");
-    auto *image = new QCheckBox(QStringLiteral("图片输入"), &dialog);
-    auto *video = new QCheckBox(QStringLiteral("视频输入"), &dialog);
-    image->setChecked(existing.value("modalities").toArray().contains("image"));
-    video->setChecked(existing.value("modalities").toArray().contains("video"));
-    auto *enabled = new QCheckBox(QStringLiteral("启用"), &dialog);
-    enabled->setChecked(existing.value("enabled").toBool(true));
-    form->addRow(QStringLiteral("名称"), name); form->addRow(QStringLiteral("协议"), kind);
-    form->addRow(QStringLiteral("API 地址"), url); form->addRow(QStringLiteral("模型 ID"), model);
-    form->addRow(QStringLiteral("平台"), platform); form->addRow(QStringLiteral("共享密钥槽"), credential);
-    form->addRow(QStringLiteral("密钥环境变量"), keyEnv); form->addRow(QStringLiteral("新 API 密钥"), key);
-    form->addRow(QStringLiteral("图片"), image); form->addRow(QStringLiteral("视频"), video);
-    form->addRow(QStringLiteral("状态"), enabled); layout->addLayout(form);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Save)->setText("保存模型");
-    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QString savedId = existing.value("id").toString();
-    bool saved = false;
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
-        QJsonArray modalities{"text"};
-        if (image->isChecked()) modalities.append("image");
-        if (video->isChecked()) modalities.append("video");
-        const QJsonObject item{{"id", savedId}, {"name", name->text().trimmed()},
-            {"kind", kind->currentText()}, {"url", url->text().trimmed()}, {"model", model->text().trimmed()},
-            {"platformId", platform->text().trimmed()}, {"credentialRef", credential->text().trimmed()},
-            {"keyEnv", keyEnv->text().trimmed()}, {"modalities", modalities}, {"enabled", enabled->isChecked()}};
-        const QJsonObject reply = backend_.call("saveProvider", {{"provider", item}});
-        if (!reply.value("ok").toBool()) {
-            QMessageBox::warning(&dialog, QStringLiteral("模型配置无效"), reply.value("error").toString()); return;
-        }
-        saved = true;
-        savedId = reply.value("result").toString();
-        if (!key->text().isEmpty()) {
-            const QJsonObject keyReply = backend_.call("setProviderKey",
-                {{"providerId", reply.value("result")}, {"key", key->text()}, {"persist", true}});
-            if (!keyReply.value("ok").toBool()) {
-                QMessageBox::warning(&dialog, "模型已保存，密钥保存失败", keyReply.value("error").toString()); return;
-            }
-        }
-        dialog.accept();
-    });
-    dialog.exec();
-    if (saved) refreshModels();
-}
-void CapabilityDialog::toggleModel() {
-    const int row = models_->currentRow(); if (row < 0) return;
-    const QJsonObject item = models_->item(row, 0)->data(Qt::UserRole).toJsonObject();
-    const QJsonObject reply = backend_.call("setProviderEnabled",
-        {{"providerId", item.value("id")}, {"enabled", !item.value("enabled").toBool(true)}});
-    if (!reply.value("ok").toBool()) QMessageBox::warning(this, QStringLiteral("状态修改失败"), reply.value("error").toString());
-    else refreshModels();
-}
-void CapabilityDialog::deleteModel() {
-    const int row = models_->currentRow(); if (row < 0) return;
-    const QJsonObject item = models_->item(row, 0)->data(Qt::UserRole).toJsonObject();
-    if (QMessageBox::question(this, QStringLiteral("删除模型连接"),
-        QStringLiteral("删除“%1”的配置？已保存的共享密钥槽不会自动清除。")
-            .arg(item.value("name").toString())) != QMessageBox::Yes) return;
-    const QJsonObject reply = backend_.call("deleteProvider", {{"providerId", item.value("id")}});
-    if (!reply.value("ok").toBool()) QMessageBox::warning(this, QStringLiteral("删除失败"), reply.value("error").toString());
-    else refreshModels();
+void CapabilityDialog::focusModels(const QString &providerId) {
+    const QSignalBlocker searchGuard(modelSearch_), filterGuard(modelFilter_);
+    modelSearch_->clear();
+    modelFilter_->setCurrentIndex(0);
+    tabs_->setCurrentIndex(2);
+    filterModels(providerId);
+    models_->setFocus();
 }
 
+void CapabilityDialog::refreshModels(const QString &preferred) {
+    const auto selected = preferred.isEmpty()
+        ? objectAt(models_,models_->currentRow()).value("id").toString() : preferred;
+    const QJsonObject reply = backend_.call("providers");
+    if (!reply.value("ok").toBool()) {
+        modelStatus_->setText("加载模型失败 · " + reply.value("error").toString());
+        return;
+    }
+    const QSignalBlocker guard(models_);
+    models_->setRowCount(0);
+    for (const auto &v : reply.value("result").toArray()) {
+        const auto p = v.toObject();
+        const int row = models_->rowCount();
+        models_->insertRow(row);
+        setCell(models_,row,0,p.value("name").toString());
+        models_->item(row,0)->setData(Qt::UserRole,p);
+        setCell(models_,row,1,p.value("model").toString().isEmpty() ? "待配置模型 ID" : p.value("model").toString());
+        setCell(models_,row,2,ModelUi::platformName(ModelUi::platformId(p)));
+        setCell(models_,row,3,ModelUi::inputs(p.value("modalities").toArray()));
+        setCell(models_,row,4,!p.value("enabled").toBool(true) ? "已停用" : p.value("model").toString().isEmpty() ? "待配置" : "已启用");
+    }
+    filterModels(selected);
+}
+
+void CapabilityDialog::filterModels(const QString &preferred) {
+    const QSignalBlocker guard(models_);
+    const auto selected = preferred.isEmpty()
+        ? objectAt(models_,models_->currentRow()).value("id").toString() : preferred;
+    const auto query = modelSearch_->text().trimmed();
+    const auto mode = modelFilter_->currentData().toString();
+    int choice = -1;
+    for (int i=0;i<models_->rowCount();++i) {
+        const auto p = objectAt(models_,i);
+        const auto text = cell(models_,i,0)+" "+cell(models_,i,1)+" "+cell(models_,i,2)+" "
+                        + ModelUi::platformId(p)+" "+p.value("kind").toString();
+        const bool shown = text.contains(query,Qt::CaseInsensitive) && ModelUi::matches(p.value("modalities").toArray(),mode);
+        models_->setRowHidden(i,!shown);
+        if (shown && (choice<0 || p.value("id")==selected)) choice = i;
+    }
+    models_->setCurrentCell(choice,choice<0 ? -1 : 0);
+    if (choice>=0) models_->selectRow(choice);
+    updateModelActions();
+}
+
+void CapabilityDialog::updateModelActions() {
+    const auto p = objectAt(models_,models_->currentRow());
+    const bool selected = !p.isEmpty();
+    const auto id = p.value("id").toString();
+    const bool enabled = selected && p.value("enabled").toBool(true);
+    const bool available = enabled && !p.value("model").toString().isEmpty();
+    const bool locked = !testingModel_.isEmpty() && id==testingModel_;
+    modelUse_->setEnabled(available);
+    modelEdit_->setEnabled(selected && !locked);
+    modelTest_->setEnabled(available && testingModel_.isEmpty());
+    modelTest_->setText(locked ? "测试中…" : "测试连接");
+    modelToggle_->setEnabled(selected && !locked);
+    modelToggle_->setText(enabled ? "停用" : "启用");
+    modelRemove_->setEnabled(selected && !locked);
+    if (!selected) {
+        modelDetail_->setText(models_->rowCount() ? "没有匹配的连接，请修改筛选条件。"
+            : "尚无模型连接。点击「新增模型连接」可选择智增增预设、其他聚合平台、厂商直连或本地 Ollama。");
+        return;
+    }
+    if (tabs_->currentIndex()!=2) return;
+    const auto ref = p.value("credentialRef").toString();
+    const auto source = backend_.call("keySource",{{"providerId",id}}).value("result").toString();
+    const auto host = QUrl(p.value("url").toString()).host();
+    const auto slot = ref.isEmpty() || id==ref ? QString("连接独享") : "密钥槽  "+ref;
+    modelDetail_->setText(p.value("kind").toString()+"  ·  "+host+"   /   "+slot
+        +"  ·  "+ModelUi::keySourceName(source)+(available ? "" : enabled ? "  ·  请先填写模型 ID" : "  ·  启用后可供对话和工作流使用"));
+}
+
+void CapabilityDialog::editModel(bool create) {
+    const auto existing = create ? QJsonObject{} : objectAt(models_,models_->currentRow());
+    if (!create && (existing.isEmpty() || existing.value("id")==testingModel_)) return;
+    ModelConnectionDialog editor(backend_,existing,this);
+    const bool accepted = editor.exec()==QDialog::Accepted;
+    const auto id = editor.savedId();
+    if (id.isEmpty()) { updateModelActions(); return; }
+    const QSignalBlocker searchGuard(modelSearch_), filterGuard(modelFilter_);
+    modelSearch_->clear();
+    modelFilter_->setCurrentIndex(0);
+    refreshModels(id);
+    if (!editor.enabled() && id==chosenModel_) chosenModel_.clear();
+    if (!accepted) { modelStatus_->setText("连接配置已保存，新密钥未更新。"); return; }
+    if (create && editor.enabled()) chosenModel_=id;
+    modelStatus_->setText("已保存连接  ·  "+cell(models_,models_->currentRow(),0));
+    modelStatus_->setToolTip({});
+    if (editor.shouldTest() && objectAt(models_,models_->currentRow()).value("id")==id) testModel();
+}
+
+void CapabilityDialog::testModel() {
+    const auto p = objectAt(models_,models_->currentRow());
+    if (p.isEmpty() || !p.value("enabled").toBool(true)) return;
+    if (!testingModel_.isEmpty()) {
+        modelStatus_->setText("请等待「"+testName_+"」测试完成后再点「测试连接」。");
+        return;
+    }
+    // Mark the test before the RPC. A local model may reply inside its event loop.
+    testingModel_ = p.value("id").toString();
+    testName_ = p.value("name").toString();
+    modelStatus_->setToolTip({});
+    modelStatus_->setText("正在测试  ·  "+testName_);
+    updateModelActions();
+    const auto result = backend_.call("testProvider",{{"providerId",testingModel_}});
+    if (!result.value("ok").toBool()) {
+        testingModel_.clear();
+        modelStatus_->setText("测试未开始  ·  "+result.value("error").toString());
+        updateModelActions();
+    }
+}
+
+void CapabilityDialog::toggleModel() {
+    const auto item = objectAt(models_,models_->currentRow());
+    if (item.isEmpty()) return;
+    const auto id = item.value("id").toString();
+    const bool enabled = !item.value("enabled").toBool(true);
+    const auto reply = backend_.call("setProviderEnabled",{{"providerId",id},{"enabled",enabled}});
+    if (!reply.value("ok").toBool()) { QMessageBox::warning(this,"状态修改失败",reply.value("error").toString()); return; }
+    if (!enabled && chosenModel_==id) chosenModel_.clear();
+    modelStatus_->setText(enabled ? "已启用该连接。" : "该连接已停用，引用此连接的会话和工作流需要切换模型。");
+    modelStatus_->setToolTip({});
+    refreshModels(id);
+}
+
+void CapabilityDialog::deleteModel() {
+    const auto item = objectAt(models_,models_->currentRow());
+    if (item.isEmpty()) return;
+    if (QMessageBox::question(this,"删除模型连接",
+        QString("删除“%1”的配置？已保存的密钥不会自动清除。").arg(item.value("name").toString()),
+        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+    const auto reply = backend_.call("deleteProvider",{{"providerId",item.value("id")}});
+    if (!reply.value("ok").toBool()) { QMessageBox::warning(this,"删除失败",reply.value("error").toString()); return; }
+    if (item.value("id")==chosenModel_) chosenModel_.clear();
+    modelStatus_->setText("已删除连接  ·  "+item.value("name").toString());
+    modelStatus_->setToolTip({});
+    refreshModels();
+}
 QStringList CapabilityDialog::references(const QString &tool, bool includeInherited) const {
     QStringList result;
     auto append = [&](const QJsonObject &owner, const QString &prefix) {

@@ -3,10 +3,16 @@
 #include "workflow_editor.hpp"
 #include "workflow_designer.hpp"
 #include "capability_dialog.hpp"
+#include "conversation_view.hpp"
+#include "chat_controls.hpp"
+#include "workbench_icons.hpp"
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QAbstractTextDocumentLayout>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDateTime>
@@ -38,13 +44,18 @@
 #include <QFileInfo>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScrollArea>
+#include <QStackedWidget>
+#include <QResizeEvent>
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QTextOption>
@@ -56,12 +67,6 @@
 #include <functional>
 
 namespace {
-class SafeChatBrowser final : public QTextBrowser {
-public:
-    using QTextBrowser::QTextBrowser;
-protected:
-    QVariant loadResource(int, const QUrl &) override { return {}; }
-};
 class AttachmentComposer final : public QPlainTextEdit {
 public:
     using QPlainTextEdit::QPlainTextEdit;
@@ -106,19 +111,6 @@ QString diffText(const QString &before, const QString &after) {
         else lines << "+ " + b[j++];
     }
     return lines.join('\n');
-}
-QString html(const QString &value) { return value.toHtmlEscaped().replace("\n", "<br>"); }
-QString markdownText(const QString &value) {
-    QTextDocument document;
-    QTextDocument::MarkdownFeatures features(QTextDocument::MarkdownDialectGitHub);
-    features |= QTextDocument::MarkdownNoHTML;
-    document.setMarkdown(value, features);
-    const QString rendered = document.toHtml();
-    const int body = rendered.indexOf("<body");
-    if (body < 0) return html(value);
-    const int start = rendered.indexOf('>', body);
-    const int end = rendered.lastIndexOf("</body>");
-    return start >= 0 && end > start ? rendered.mid(start + 1, end - start - 1) : html(value);
 }
 bool damagedOutput(const QString &value) {
     if (value.isEmpty()) return false;
@@ -166,52 +158,81 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     split->setHandleWidth(1);
     outer->addWidget(split);
 
-    auto *left = new QWidget(split); left->setObjectName("sidebar");
-    auto *leftLayout = new QVBoxLayout(left); leftLayout->setContentsMargins(14, 14, 14, 12); leftLayout->setSpacing(10);
-    auto *brand = new QLabel("◆  编程工作台", left); brand->setStyleSheet("font-size:17px;font-weight:700;");
-    leftLayout->addWidget(brand);
-    auto *sessionButton = new QPushButton("＋  新对话", left); sessionButton->setObjectName("primaryButton");
-    leftLayout->addWidget(sessionButton);
-    auto *projectRow = new QHBoxLayout;
-    auto *projectLabel = new QLabel("项目", left); projectLabel->setObjectName("projectLabel");
-    projectLabel->setStyleSheet("font-weight:600;");
-    projectRow->addWidget(projectLabel); projectRow->addStretch();
-    auto *openButton = new QPushButton("＋ 添加", left); projectRow->addWidget(openButton);
-    leftLayout->addLayout(projectRow);
-    auto *tabs = new QTabWidget(left);
-    navigation_ = new QTreeWidget(tabs); navigation_->setObjectName("navigation");
-    navigation_->setHeaderHidden(true); navigation_->setIndentation(17);
-    files_ = new QListWidget(tabs); schedules_ = new QListWidget(tabs);
-    tabs->addTab(navigation_, "项目"); tabs->addTab(files_, "文件"); tabs->addTab(schedules_, "定时");
-    leftLayout->addWidget(tabs, 1);
-    auto *scheduleButton = new QPushButton("＋  定时任务", left); leftLayout->addWidget(scheduleButton);
-    split->addWidget(left);
 
-    auto *middle = new QWidget(split); middle->setObjectName("content");
-    auto *middleLayout = new QVBoxLayout(middle); middleLayout->setContentsMargins(22, 15, 22, 16); middleLayout->setSpacing(10);
-    auto *header = new QHBoxLayout;
-    conversationTitle_ = new QLabel("新对话", middle);
-    conversationTitle_->setTextFormat(Qt::PlainText);
-    conversationTitle_->setStyleSheet("font-size:17px;font-weight:650;");
-    conversationTitle_->setMinimumWidth(140); conversationTitle_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    header->addWidget(conversationTitle_, 1);
-    providerCombo_ = new QComboBox(middle); providerCombo_->setMinimumWidth(190); providerCombo_->setMaximumWidth(290);
-    header->addWidget(providerCombo_);
-    auto *workflowButton = new QPushButton(QStringLiteral("工作流"), middle);
-    workflowButton->setObjectName("workflowButton");
-    workflowButton->setToolTip("编辑工作流节点、连线和模型判断条件。保存后用于所有项目的新回合。");
-    header->addWidget(workflowButton);
-    auto *resourcesButton = new QPushButton(QStringLiteral("能力中心"), middle);
-    resourcesButton->setObjectName("resourceCenterButton");
-    resourcesButton->setToolTip(QStringLiteral("管理模型、智能体、知识库、向量库、MCP、Skills 和工具"));
-    header->addWidget(resourcesButton);
-    auto *settingsButton = new QToolButton(middle); settingsButton->setText("设置  ⋯");
+    auto *left = sidebar_ = new QWidget(split); left->setObjectName("sidebar");
+    auto *leftLayout = new QVBoxLayout(left); leftLayout->setContentsMargins(12,14,12,12); leftLayout->setSpacing(9);
+    const auto glyph=[](QAbstractButton *b, const char *icon, const char *tip=nullptr) {
+        b->setProperty("glyph",icon); b->setProperty("subtle",true);
+        b->setCursor(Qt::PointingHandCursor); b->setIconSize(QSize(18,18));
+        if (tip) { b->setToolTip(tip); b->setAccessibleName(tip); }
+    };
+    auto *branding=new QHBoxLayout;
+    auto *logo=new QLabel(left); logo->setPixmap(WorkbenchIcons::icon("brand",chat::ink()).pixmap(30,30));
+    auto *brand=new QLabel("编程工作台",left); brand->setObjectName("brandTitle");
+    branding->setContentsMargins(5,0,0,6); branding->setSpacing(9);
+    branding->addWidget(logo); branding->addWidget(brand,1);
+    auto *collapse=new QPushButton(left); glyph(collapse,"panel","收起侧边栏  Ctrl+B");
+    collapse->setObjectName("collapseSidebar"); branding->addWidget(collapse);
+    leftLayout->addLayout(branding);
+    auto *sessionButton = new QPushButton("  新对话", left);
+    sessionButton->setObjectName("newChat"); glyph(sessionButton,"compose","新建对话  Ctrl+N");
+    sessionButton->setFixedHeight(40);
+    auto *createLayout=new QHBoxLayout(sessionButton); createLayout->setContentsMargins(0,0,11,0);
+    auto *newHint=new QLabel("Ctrl N",sessionButton); newHint->setObjectName("newHint");
+    newHint->setAttribute(Qt::WA_TransparentForMouseEvents); createLayout->addStretch(); createLayout->addWidget(newHint);
+    leftLayout->addWidget(sessionButton);
+    search_=new QLineEdit(left); search_->setObjectName("sessionSearch"); search_->setClearButtonEnabled(true);
+    search_->setPlaceholderText("搜索项目和对话"); search_->setToolTip("筛选项目或会话标题  Ctrl+K");
+    search_->setTextMargins(4,0,0,0); search_->setFixedHeight(36);
+    auto *searchAction=search_->addAction(WorkbenchIcons::icon("search",chat::muted()),QLineEdit::LeadingPosition);
+    searchAction->setObjectName("searchGlyph");
+    leftLayout->addWidget(search_); leftLayout->addSpacing(5);
+    auto *tabs=tabs_=new QTabWidget(left); tabs->setObjectName("sidebarTabs");
+    tabs->setDocumentMode(false); tabs->tabBar()->setDrawBase(false); tabs->tabBar()->setExpanding(false);
+    navigation_ = new chat::Navigation(tabs); navigation_->setObjectName("navigation");
+    files_ = new QListWidget(tabs); schedules_ = new QListWidget(tabs);
+    files_->setObjectName("projectFiles"); schedules_->setObjectName("schedules");
+    tabs->addTab(navigation_,"项目"); tabs->addTab(files_,"文件"); tabs->addTab(schedules_,"定时");
+    auto *openButton = new QPushButton(tabs); glyph(openButton,"folderPlus","添加项目目录");
+    openButton->setObjectName("addProjectButton"); tabs->setCornerWidget(openButton);
+    leftLayout->addWidget(tabs,1);
+    taskCount_=new QLabel(left); taskCount_->setObjectName("taskCount"); taskCount_->hide();
+    leftLayout->addWidget(taskCount_);
+    auto *divider=new QFrame(left); divider->setObjectName("rule"); divider->setFixedHeight(1);
+    leftLayout->addWidget(divider);
+    auto *foot=new QHBoxLayout;
+    auto *scheduleButton=new QPushButton(" 定时任务",left); glyph(scheduleButton,"clock","新建定时任务");
+    foot->addWidget(scheduleButton); foot->addStretch();
+    auto *settingsButton=new QToolButton(left); settingsButton->setText(" 设置");
+    settingsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    settingsButton->setObjectName("settingsButton"); glyph(settingsButton,"settings","设置");
+    foot->addWidget(settingsButton); leftLayout->addLayout(foot);
+    split->addWidget(left);
+    auto *middle=new QWidget(split); middle->setObjectName("content");
+    auto *workspace=new QVBoxLayout(middle); workspace->setContentsMargins(0,0,0,0); workspace->setSpacing(0);
+    auto *header=new QHBoxLayout; header->setContentsMargins(18,11,18,11); header->setSpacing(7);
+    expandSidebar_=new QPushButton(middle); glyph(expandSidebar_,"panel","展开侧边栏  Ctrl+B");
+    expandSidebar_->setObjectName("expandSidebar"); expandSidebar_->hide(); header->addWidget(expandSidebar_);
+    projectCrumb_=new QLabel(middle); projectCrumb_->setObjectName("projectCrumb");
+    projectCrumb_->setTextFormat(Qt::PlainText); header->addWidget(projectCrumb_);
+    conversationTitle_ = new chat::Title(middle); conversationTitle_->setObjectName("conversationTitle");
+    conversationTitle_->setMinimumWidth(70); header->addWidget(conversationTitle_,1);
+    auto *workflowButton=new QPushButton(" 工作流",middle); workflowButton->setObjectName("workflowButton");
+    glyph(workflowButton,"workflow","编辑工作流节点、连线和模型判断条件，保存后用于所有项目的新回合");
+    auto *resourcesButton=new QPushButton(" 能力中心",middle); resourcesButton->setObjectName("resourceCenterButton");
+    glyph(resourcesButton,"blocks","管理模型连接、智能体、知识库、向量库、MCP、Skills 和工具");
+    header->addWidget(workflowButton); header->addWidget(resourcesButton);
+    workspace->addLayout(header);
+    auto *line=new QFrame(middle); line->setObjectName("rule"); line->setFixedHeight(1); workspace->addWidget(line);
+    auto *column=new QWidget(middle); column->setMaximumWidth(918);
+    column->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    auto *center=new QHBoxLayout; center->setContentsMargins(0,0,0,0); center->setSpacing(0);
+    center->addStretch(1); center->addWidget(column,1000); center->addStretch(1);
+    workspace->addLayout(center,1);
+    auto *middleLayout=new QVBoxLayout(column);
+    middleLayout->setContentsMargins(16,0,16,10); middleLayout->setSpacing(9);
     settingsButton->setPopupMode(QToolButton::InstantPopup);
-    auto *settingsMenu = new QMenu(settingsButton);
-    auto *newProviderAction = settingsMenu->addAction("新增模型连接");
-    auto *providerAction = settingsMenu->addAction("模型连接设置");
-    auto *testAction = settingsMenu->addAction("测试当前连接");
-    settingsMenu->addSeparator();
+    auto *settingsMenu=new QMenu(settingsButton); settingsMenu->setObjectName("appSettingsMenu");
     auto *promptAction = settingsMenu->addAction("系统提示词与规则");
     auto *runtimeAction = settingsMenu->addAction("运行目录与基础工具");
     settingsMenu->addSeparator();
@@ -233,31 +254,58 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
         themeLightAction->setChecked(mode == ThemeMode::Light);
     };
     updateThemeChecks();
-    settingsButton->setMenu(settingsMenu); header->addWidget(settingsButton);
-    middleLayout->addLayout(header);
-    auto *subHeader = new QHBoxLayout;
-    keyStatus_ = new QLabel("密钥：—", middle); keyStatus_->setObjectName("keyStatus");
-    taskCount_ = new QLabel("运行中 0", middle); taskCount_->setObjectName("taskCount");
-    modelCallCount_ = new QLabel(middle); modelCallCount_->setObjectName("modelCallCount");
-    usage_ = new QLabel("用量：—", middle); usage_->setObjectName("usage");
-    subHeader->addWidget(keyStatus_); subHeader->addSpacing(16); subHeader->addWidget(taskCount_);
-    subHeader->addSpacing(16); subHeader->addWidget(modelCallCount_);
-    subHeader->addStretch(); subHeader->addWidget(usage_);
-    middleLayout->addLayout(subHeader);
 
-    chat_ = new SafeChatBrowser(middle); chat_->setObjectName("chatView");
-    chat_->setOpenLinks(false); chat_->setOpenExternalLinks(false);
-    chat_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    middleLayout->addWidget(chat_, 1);
-
+    settingsButton->setMenu(settingsMenu);
+    pages_=new QStackedWidget(column); pages_->setObjectName("conversationPages");
+    // Let the transcript yield space to a pending approval, even when the
+    // hidden welcome page has a larger minimum size.
+    pages_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
+    pages_->setMinimumHeight(32);
+    chat_=new ConversationView(pages_); pages_->addWidget(chat_);
+    welcome_=new QWidget(pages_); welcome_->setObjectName("emptyConversation");
+    welcome_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
+    auto *intro=new QVBoxLayout(welcome_); intro->setSpacing(14);
+    intro->setContentsMargins(8,12,8,12); intro->addStretch(5);
+    auto *mark=new QLabel(welcome_); mark->setPixmap(WorkbenchIcons::icon("brand",chat::ink()).pixmap(54,54));
+    intro->addWidget(mark,0,Qt::AlignHCenter);
+    welcomeTitle_=new QLabel(welcome_); welcomeTitle_->setObjectName("welcomeTitle");
+    welcomeTitle_->setTextFormat(Qt::PlainText); welcomeTitle_->setAlignment(Qt::AlignCenter);
+    welcomeText_=new QLabel(welcome_); welcomeText_->setObjectName("welcomeText");
+    welcomeText_->setTextFormat(Qt::PlainText); welcomeText_->setWordWrap(true); welcomeText_->setAlignment(Qt::AlignCenter);
+    intro->addWidget(welcomeTitle_); intro->addWidget(welcomeText_);
+    intro->addSpacing(5);
+    setupButton_=new QPushButton(welcome_); setupButton_->setObjectName("setupButton");
+    setupButton_->setCursor(Qt::PointingHandCursor);
+    intro->addWidget(setupButton_,0,Qt::AlignHCenter);
+    suggestions_=new QWidget(welcome_);
+    auto *examples=new QHBoxLayout(suggestions_); examples->setContentsMargins(0,0,0,0); examples->setSpacing(10);
+    const auto suggest=[&](const char *icon,const QString &caption,const QString &prompt) {
+        auto *b=new QPushButton(" "+caption,suggestions_); glyph(b,icon); b->setProperty("example",true);
+        b->setToolTip(prompt); b->setObjectName("starter_"+QString::fromLatin1(icon));
+        examples->addWidget(b);
+        connect(b,&QPushButton::clicked,this,[this,prompt]{
+            if (!composer_->toPlainText().trimmed().isEmpty()) composer_->insertPlainText("\n");
+            composer_->insertPlainText(prompt); composer_->setFocus();
+        });
+    };
+    suggest("code","理解项目","请先阅读这个项目，说明代码结构、主要功能和启动方式。");
+    suggest("files","整理文件","请查看当前目录，给出文件整理方案，先不要移动或删除文件。");
+    suggest("globe","检索资料","请帮我查找可靠资料，整理要点并附上来源链接。\n主题：");
+    intro->addWidget(suggestions_,0,Qt::AlignHCenter); intro->addStretch(4);
+    pages_->addWidget(welcome_); middleLayout->addWidget(pages_,1);
+    connect(setupButton_,&QPushButton::clicked,this,[this]{
+        if (providerCombo_->currentIndex()<0) openCapabilities(true); else addProject();
+    });
     reviewPanel_ = new QWidget(middle); reviewPanel_->setObjectName("reviewPanel");
+    reviewPanel_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
     auto *reviewLayout = new QVBoxLayout(reviewPanel_); reviewLayout->setContentsMargins(14, 12, 14, 12); reviewLayout->setSpacing(8);
     reviewTitle_ = new QLabel("等待确认", reviewPanel_); reviewTitle_->setObjectName("reviewTitle");
     reviewTitle_->setTextFormat(Qt::PlainText);
+    reviewTitle_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     reviewTitle_->setStyleSheet("font-size:14px;font-weight:650;");
     reviewLayout->addWidget(reviewTitle_);
     review_ = new QPlainTextEdit(reviewPanel_); review_->setObjectName("reviewDetails");
-    review_->setReadOnly(true); review_->setMaximumHeight(230);
+    review_->setReadOnly(true);
     QFont mono("Cascadia Code"); mono.setStyleHint(QFont::Monospace); mono.setPointSize(10); review_->setFont(mono);
     reviewLayout->addWidget(review_);
     answerBox_ = new QComboBox(reviewPanel_); answerBox_->setEditable(true); answerBox_->setInsertPolicy(QComboBox::NoInsert);
@@ -266,14 +314,14 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     approvalScopeHint_->setObjectName("approvalScopeHint");
     approvalScopeHint_->setWordWrap(true); approvalScopeHint_->setStyleSheet("font-size:12px;");
     reviewLayout->addWidget(approvalScopeHint_);
-    auto *reviewActions = new QHBoxLayout; reviewActions->addStretch();
+    auto *reviewActions = new QHBoxLayout; reviewActions->setSpacing(5); reviewActions->addStretch();
     rejectButton_ = new QPushButton("拒绝", reviewPanel_);
     approveButton_ = new QPushButton("批准一次", reviewPanel_);
     approveTurnButton_ = new QPushButton("本次回答自动批准", reviewPanel_);
     approveTurnButton_->setObjectName("approveTurnButton");
     approveSessionButton_ = new QPushButton("本会话自动批准", reviewPanel_);
     approveSessionButton_->setObjectName("approveSessionButton");
-    approveSessionButton_->setProperty("primary", true);
+    approveButton_->setProperty("primary", true);
     approveAllSessionButton_ = new QPushButton("本会话后续免审批", reviewPanel_);
     approveAllSessionButton_->setObjectName("approveAllSessionButton");
     reviewActions->addWidget(rejectButton_); reviewActions->addWidget(approveButton_);
@@ -281,27 +329,33 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     reviewActions->addWidget(approveAllSessionButton_);
     reviewLayout->addLayout(reviewActions); middleLayout->addWidget(reviewPanel_);
 
-    auto *composerCard = new QWidget(middle); composerCard->setObjectName("composerCard");
-    auto *composerLayout = new QVBoxLayout(composerCard); composerLayout->setContentsMargins(12, 10, 12, 10); composerLayout->setSpacing(7);
-    attachmentStrip_ = new QWidget(composerCard); attachmentStrip_->setObjectName("attachmentStrip");
-    attachmentStrip_->setVisible(false); composerLayout->addWidget(attachmentStrip_);
+
+    auto *composerCard = new QWidget(column); composerCard->setObjectName("composerCard");
+    auto *composerLayout = new QVBoxLayout(composerCard); composerLayout->setContentsMargins(12,11,12,10); composerLayout->setSpacing(6);
+    attachmentScroll_=new QScrollArea(composerCard); attachmentScroll_->setObjectName("attachmentScroll");
+    attachmentScroll_->setFrameShape(QFrame::NoFrame); attachmentScroll_->setFixedHeight(68);
+    attachmentScroll_->setWidgetResizable(true); attachmentScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    attachmentStrip_ = new QWidget(attachmentScroll_); attachmentStrip_->setObjectName("attachmentStrip");
+    attachmentScroll_->setWidget(attachmentStrip_); attachmentScroll_->hide(); composerLayout->addWidget(attachmentScroll_);
     attachmentWarning_ = new QLabel(composerCard);
-    attachmentWarning_->setObjectName("attachmentWarning");
+    attachmentWarning_->setObjectName("attachmentWarning"); attachmentWarning_->setTextFormat(Qt::PlainText);
+    attachmentWarning_->setWordWrap(true);
     attachmentWarning_->setVisible(false); composerLayout->addWidget(attachmentWarning_);
     auto *attachmentComposer = new AttachmentComposer(composerCard);
     attachmentComposer->onFile = [this](const QString &path) { stageFile(path); };
     attachmentComposer->onImage = [this](const QByteArray &bytes) { stageImage(bytes); };
     composer_ = attachmentComposer; composer_->setObjectName("composer");
-    composer_->setPlaceholderText("描述任务，或继续当前对话…");
-    composer_->setFixedHeight(74); composer_->setFrameShape(QFrame::NoFrame);
-    composer_->setStyleSheet("background:transparent;border:0;padding:3px;font-size:15px;");
+    composer_->setFixedHeight(57); composer_->setFrameShape(QFrame::NoFrame);
+    composer_->setAccessibleName("消息输入框");
+    composer_->setStyleSheet("background:transparent;border:0;padding:3px 5px;font-size:15px;");
     composerLayout->addWidget(composer_);
-    auto *composerActions = new QHBoxLayout;
-    attachButton_ = new QPushButton("＋ 附件", composerCard);
+    auto *composerActions = new QHBoxLayout; composerActions->setSpacing(3);
+    attachButton_ = new QPushButton(composerCard); glyph(attachButton_,"paperclip","添加附件");
     attachButton_->setObjectName("attachButton"); composerActions->addWidget(attachButton_);
-    screenshotButton_ = new QPushButton("截图", composerCard);
+    screenshotButton_ = new QPushButton(composerCard); glyph(screenshotButton_,"screenshot","截图");
     screenshotButton_->setObjectName("screenshotButton"); composerActions->addWidget(screenshotButton_);
-    approvalMode_ = new QComboBox(composerCard);
+    approvalMode_ = new chat::Picker(composerCard);
+    approvalMode_->setAccessibleName("审批范围");
     approvalMode_->setObjectName("approvalMode");
     approvalMode_->addItem("按风险审批", 0);
     approvalMode_->addItem("本次回答自动批准", 1);
@@ -309,25 +363,79 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     approvalMode_->addItem("本会话全部免审批", 3);
     approvalMode_->setToolTip("相同命令按程序名匹配，与参数无关。本会话全部免审批覆盖一般命令、项目外访问、删除移动和并行冲突；涉及系统或软件关键文件的破坏性操作仍需三次确认，模型提问仍需回答。选按风险审批可关闭会话授权。");
     composerActions->addWidget(approvalMode_);
-    composerHint_ = new QLabel(composerCard);
-    composerHint_->setObjectName("composerHint"); composerHint_->setStyleSheet("font-size:13px;");
-    composerHint_->setTextFormat(Qt::PlainText);
-    composerHint_->setMinimumWidth(0); composerHint_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    composerHint_->setToolTip("发送后沿工作流连线运行，遇到分支时由模型根据上下文判断。高风险操作仍按审批设置处理。");
-    composerActions->addWidget(composerHint_,1);
-    cancelButton_ = new QPushButton("停止", composerCard); cancelButton_->setObjectName("cancelButton"); composerActions->addWidget(cancelButton_);
-    sendButton_ = new QPushButton("发送", composerCard); sendButton_->setObjectName("sendButton"); composerActions->addWidget(sendButton_);
+
+    composerActions->addSpacing(3);
+    composerActions->addStretch(1);
+    providerCombo_=new chat::Picker(composerCard,true); providerCombo_->setObjectName("providerPicker");
+    providerCombo_->setAccessibleName("切换模型");
+    composerActions->addWidget(providerCombo_,4);
+    modelSettingsButton_=new QPushButton("连接模型",composerCard); glyph(modelSettingsButton_,"model","在能力中心配置模型");
+    modelSettingsButton_->setObjectName("linkModelButton"); composerActions->addWidget(modelSettingsButton_);
+    cancelButton_=new QPushButton(" 停止",composerCard); glyph(cancelButton_,"stop","停止本轮任务");
+    cancelButton_->setObjectName("cancelButton"); composerActions->addWidget(cancelButton_);
+    sendButton_=new QPushButton("发送",composerCard); sendButton_->setObjectName("sendButton");
+    sendButton_->setCursor(Qt::PointingHandCursor); sendButton_->setFixedHeight(35); sendButton_->setIconSize({17,17});
+    composerActions->addWidget(sendButton_);
     composerLayout->addLayout(composerActions); middleLayout->addWidget(composerCard);
 
-    split->addWidget(middle); split->setSizes({270, 1050}); left->setMinimumWidth(220); middle->setMinimumWidth(540);
-    setCentralWidget(root); statusBar()->showMessage("就绪"); showReview({});
+    auto *metrics=new QHBoxLayout; metrics->setContentsMargins(7,0,7,0); metrics->setSpacing(10);
+    composerHint_=new QLabel(column); composerHint_->setObjectName("composerHint");
+    modelCallCount_=new QLabel(column); modelCallCount_->setObjectName("modelCallCount");
+    keyStatus_=new QLabel(column); keyStatus_->setObjectName("keyStatus"); keyStatus_->hide();
+    usage_=new QLabel(column); usage_->setObjectName("usage");
+    metrics->addWidget(composerHint_); metrics->addWidget(modelCallCount_); metrics->addStretch(); metrics->addWidget(usage_);
+    auto *manageModels=new QPushButton("管理模型",column); manageModels->setObjectName("manageModels");
+    manageModels->setToolTip("打开能力中心的模型连接"); manageModels->setCursor(Qt::PointingHandCursor);
+    metrics->addWidget(manageModels); middleLayout->addLayout(metrics);
 
-    connect(openButton, &QPushButton::clicked, this, [this]() { addProject(); });
-    connect(sessionButton, &QPushButton::clicked, this, [this]() { addSession(); });
-    connect(scheduleButton, &QPushButton::clicked, this, [this]() { addSchedule(); });
-    connect(newProviderAction, &QAction::triggered, this, [this]() { configureProvider(true); });
-    connect(providerAction, &QAction::triggered, this, [this]() { configureProvider(false); });
-    connect(testAction, &QAction::triggered, this, [this]() { testSelectedProvider(); });
+    split->addWidget(middle); left->setMinimumWidth(228); left->setMaximumWidth(400); middle->setMinimumWidth(546);
+    split->setStretchFactor(0,0); split->setStretchFactor(1,1); split->setSizes({264,1056});
+    setCentralWidget(root); showReview({}); composer_->setFocus();
+    statusBar()->setSizeGripEnabled(false); statusBar()->hide();
+    connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString &message){
+        const bool show=!message.isEmpty() && message!="完成" && message!="就绪";
+        statusBar()->setVisible(show);
+        if (show) QTimer::singleShot(9000,this,[this,message]{
+            if (statusBar()->currentMessage()==message) statusBar()->clearMessage();
+        });
+    });
+    connect(composer_,&QPlainTextEdit::textChanged,this,[this]{adjustComposer();});
+    connect(qApp,&QApplication::focusChanged,this,[composerCard,this](QWidget *old,QWidget *now) {
+        if (old!=composer_ && now!=composer_) return;
+        composerCard->setProperty("editing",now==composer_);
+        composerCard->style()->unpolish(composerCard); composerCard->style()->polish(composerCard); composerCard->update();
+    });
+    connect(composer_->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,
+            this,[this]{adjustComposer();});
+    connect(collapse,&QPushButton::clicked,this,[this]{toggleSidebar(false);});
+    connect(expandSidebar_,&QPushButton::clicked,this,[this]{toggleSidebar(true);});
+    connect(manageModels,&QPushButton::clicked,this,[this]{openCapabilities(true);});
+    connect(modelSettingsButton_,&QPushButton::clicked,this,[this]{openCapabilities(true);});
+    connect(search_,&QLineEdit::textChanged,this,[this]{filterNavigation();});
+    connect(navigation_,&QTreeWidget::itemCollapsed,this,[this](QTreeWidgetItem *item) {
+        if (!item->parent() && search_->text().isEmpty()) collapsedProjects_.insert(item->data(0,Qt::UserRole).toString());
+    });
+    connect(navigation_,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *item) {
+        if (!item->parent() && search_->text().isEmpty()) collapsedProjects_.remove(item->data(0,Qt::UserRole).toString());
+    });
+    connect(search_,&QLineEdit::returnPressed,this,[this]{
+        for (int i=0;i<navigation_->topLevelItemCount();++i) {
+            auto *folder=navigation_->topLevelItem(i);
+            if (folder->isHidden()) continue;
+            for (int j=0;j<folder->childCount();++j) if (!folder->child(j)->isHidden()) {
+                navigation_->setCurrentItem(folder->child(j)); composer_->setFocus(); return;
+            }
+            navigation_->setCurrentItem(folder); composer_->setFocus(); return;
+        }
+    });
+    connect(new QShortcut(QKeySequence("Ctrl+K"),this),&QShortcut::activated,this,[this]{
+        toggleSidebar(true); tabs_->setCurrentIndex(0); search_->setFocus(); search_->selectAll();
+    });
+    connect(new QShortcut(QKeySequence("Ctrl+B"),this),&QShortcut::activated,this,[this]{toggleSidebar(sidebar_->isHidden());});
+    connect(new QShortcut(QKeySequence("Ctrl+N"),this),&QShortcut::activated,sessionButton,&QPushButton::click);
+    connect(openButton,&QPushButton::clicked,this,[this]{addProject();});
+    connect(sessionButton,&QPushButton::clicked,this,[this]{addSession();});
+    connect(scheduleButton,&QPushButton::clicked,this,[this]{addSchedule();});
     connect(promptAction, &QAction::triggered, this, [this]() { editPrompts(); });
     connect(themeSystemAction, &QAction::triggered, this, []() { ThemeManager::instance().setMode(ThemeMode::System); });
     connect(themeDarkAction, &QAction::triggered, this, []() { ThemeManager::instance().setMode(ThemeMode::Dark); });
@@ -344,12 +452,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
         connect(dialog, &QDialog::finished, this, [this]{refreshProviders();});
         dialog->show();
     });
-    connect(resourcesButton, &QPushButton::clicked, this, [this]() {
-        auto *dialog = new CapabilityDialog(backend_, this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->show();
-        connect(dialog, &QDialog::finished, this, [this]() { refreshProviders(); });
-    });
+    connect(resourcesButton,&QPushButton::clicked,this,[this]{openCapabilities(false);});
     connect(runtimeAction, &QAction::triggered, this, [this]() {
         const QJsonObject runtime = request("runtimeInfo").toObject();
         if (runtime.isEmpty()) return;
@@ -441,8 +544,12 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
             statusBar()->showMessage(QStringLiteral("本会话后续一般操作免审批；系统或软件关键文件的破坏性操作仍须三次确认。可在输入框切回按风险审批。"), 12000);
         }
     });
-    auto *shortcut = new QShortcut(QKeySequence("Ctrl+Return"), this);
-    connect(shortcut, &QShortcut::activated, this, [this]() { sendMessage(); });
+    for (const auto &key:{"Ctrl+Return","Ctrl+Enter"}) {
+        auto *send=new QShortcut(QKeySequence(key),composer_); send->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(send,&QShortcut::activated,this,[this]{if (sendButton_->isEnabled()) sendMessage();});
+        auto *answer=new QShortcut(QKeySequence(key),answerBox_); answer->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(answer,&QShortcut::activated,this,[this]{if (pending_.value("name")=="ask_user") decide(true);});
+    }
     connect(approvalMode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         const int mode = approvalMode_->currentData().toInt();
         const bool activeTurn = running_ && sessionId_ == activeSessionId_;
@@ -501,9 +608,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
         projectId_ = item->data(0, Qt::UserRole).toString();
         sessionId_ = item->parent() ? item->data(0, Qt::UserRole + 1).toString() : QString();
         switchComposerDraft();
-        const QString title = item->parent() ? item->data(0, Qt::UserRole + 2).toString() : QStringLiteral("新对话");
-        conversationTitle_->setText(title.size() > 70 ? title.left(68) + QStringLiteral("…") : title);
-        conversationTitle_->setToolTip(title);
+        setConversationHeading(item);
         refreshFiles(); refreshSchedules(); refreshMessages(); refreshEvents(); refreshPending(); refreshUsage(); refreshJobs(); updateRunControls();
     });
     navigation_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -516,6 +621,9 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
                 if (expandedTurns_.contains(id)) expandedTurns_.remove(id); else expandedTurns_.insert(id);
                 preserveScrollOnce_ = true;
                 renderChat();
+            } else if (url.host()=="copy" && replyTexts_.contains(id)) {
+                QGuiApplication::clipboard()->setText(replyTexts_.value(id));
+                statusBar()->showMessage("已复制回答",2000);
             } else if (url.host() == "item") showProcessItem(id);
             else if (url.host() == "branch") branchSession(sessionId_, id);
             else if (url.host() == "flow") openWorkflow(id);
@@ -565,7 +673,7 @@ void MainWindow::applyTheme() {
         QListWidget::item:hover,QTreeWidget::item:hover { background:@HOVER@; color:@TEXT@; }
         QListWidget::item:selected,QTreeWidget::item:selected { background:@SELECTED@; color:#ffffff; }
         QListWidget::item:selected:hover,QTreeWidget::item:selected:hover { background:@SELECTED_HOVER@; color:#ffffff; }
-        QTextBrowser#chatView { background:@WINDOW@; color:@TEXT@; border:0; padding:20px 36px; font-size:15px; selection-background-color:@SELECTED@; selection-color:#ffffff; }
+        QTextBrowser#chatView { background:@WINDOW@; color:@TEXT@; border:0; padding:0; font-size:15px; selection-background-color:@SELECTED@; selection-color:#ffffff; }
         QTreeWidget#navigation { background:transparent; border:0; padding:0; }
         QTreeWidget#navigation::item { padding:8px 7px; border-radius:7px; }
         QPushButton,QToolButton { background:@BUTTON@; color:@TEXT@; border:1px solid @BORDER@; border-radius:8px; padding:7px 12px; }
@@ -586,15 +694,68 @@ void MainWindow::applyTheme() {
         QToolTip { background:@SURFACE@; color:@TEXT@; border:1px solid @BORDER@; padding:5px; }
         QLabel#projectLabel,QLabel#keyStatus,QLabel#usage,QLabel#taskCount,QLabel#composerHint { color:@MUTED@; }
         QLabel#approvalScopeHint,QLabel#queuedStatus,QLabel#attachmentWarning { color:@NOTICE@; }
+        QLabel,QTabBar,QTabWidget,QWidget#sidebarTabs::pane {background:transparent;}
+        QFrame#rule, QSplitter::handle { background:@LINE@; border:0; }
+        QLabel#brandTitle {font-size:16px;font-weight:700;}
+        QLabel#conversationTitle {font-size:15px;font-weight:650;}
+        QLabel#projectCrumb {font-size:14px;color:@MUTED@;}
+        QLabel#welcomeTitle {font-size:26px;font-weight:700;}
+        QLabel#welcomeText {font-size:14px;color:@MUTED@;}
+        QLabel#modelCallCount,QLabel#usage,QLabel#composerHint {font-size:12px;color:@MUTED@;}
+        QLabel#taskCount {padding:6px 9px;color:@ACCENT@;}
+        QLabel#newHint {color:@MUTED@;font-size:11px;}
+        QPushButton[subtle="true"],QToolButton[subtle="true"] {background:transparent;border:1px solid transparent;border-radius:8px;padding:6px 7px;font-size:13px;}
+        QPushButton[subtle="true"]:hover,QToolButton[subtle="true"]:hover {background:@HOVER@;color:@TEXT@;}
+        QPushButton[subtle="true"]:focus,QToolButton[subtle="true"]:focus {border:1px solid @ACCENT@;}
+        QPushButton[subtle="true"]:disabled,QToolButton[subtle="true"]:disabled {background:transparent;color:@DISABLED_TEXT@;}
+        QToolButton#settingsButton::menu-indicator {image:none;width:0;}
+        QPushButton#newChat {text-align:left;font-weight:600;font-size:14px;border:1px solid @LINE@;background:@SURFACE@;padding:0 11px;border-radius:10px;}
+        QPushButton#newChat:hover {background:@HOVER@;}
+        QLineEdit#sessionSearch {background:transparent;border:1px solid transparent;padding:0 5px;border-radius:9px;}
+        QLineEdit#sessionSearch:hover {background:@HOVER@;}
+        QLineEdit#sessionSearch:focus {background:@FIELD@;border:1px solid @ACCENT@;}
+        QTabWidget#sidebarTabs::pane,QTabWidget#sidebarTabs QStackedWidget {background:transparent;border:0;}
+        QTabWidget#sidebarTabs QTabBar::tab {padding:7px 10px;font-size:13px;}
+        QTabWidget#sidebarTabs QTabBar::tab:selected {font-weight:600;}
+        QTreeWidget#navigation,QListWidget#projectFiles,QListWidget#schedules {background:@SIDEBAR@;padding:6px 0;border:0;outline:0;}
+        QTableWidget#resourceModelsTable {border:1px solid @LINE@;border-radius:9px;gridline-color:@LINE@;selection-background-color:@SELECTED@;selection-color:#ffffff;outline:none;}
+        QTableWidget#resourceModelsTable::item {padding:4px 9px;border-bottom:1px solid @LINE@;}
+        QTableWidget#resourceModelsTable QHeaderView::section {background:@SIDEBAR@;color:@MUTED@;border:none;padding:9px;text-align:left;}
+        QListWidget#projectFiles::item,QListWidget#schedules::item {padding:7px 4px;}
+        QPushButton[example="true"] {background:@SURFACE@;color:@TEXT@;border:1px solid @LINE@;border-radius:12px;padding:10px 15px;font-size:14px;}
+        QPushButton[example="true"]:hover {background:@HOVER@;border-color:@ACCENT@;}
+        QWidget#composerCard {background:@COMPOSER@; border-radius:19px; border:1px solid @BORDER@;}
+        QWidget#composerCard[editing="true"] {border:1px solid @ACCENT@;}
+        QWidget#reviewPanel {background:@COMPOSER@;border-radius:14px;border:1px solid @BORDER@;}
+        QWidget#reviewPanel QPushButton {padding:7px 5px;}
+        QScrollArea#attachmentScroll,QScrollArea#attachmentScroll QWidget,QWidget#attachmentStrip {background:transparent;border:0;}
+        QPushButton#attachmentChip {padding:5px 9px;border:1px solid @BORDER@;border-radius:11px;background:@SURFACE@;}
+        QPushButton#attachmentChip:hover {background:@HOVER@;border-color:@ACCENT@;}
+        QPushButton#sendButton,QPushButton#setupButton {border-radius:15px;padding:7px 14px;background:@SEND@;color:@SENDTEXT@;border:none;font-size:14px;font-weight:600;}
+        QPushButton#sendButton:hover,QPushButton#setupButton:hover {background:@SENDHOVER@;}
+        QPushButton#sendButton:disabled {background:@DISABLED_BG@;color:@DISABLED_TEXT@;}
+        QPushButton#manageModels {color:@MUTED@;font-size:12px;padding:3px;background:transparent;border:none;}
+        QPushButton#manageModels:hover {color:@ACCENT@;}
+        QPushButton#jumpToLatest {border:1px solid @BORDER@;background:@SURFACE@;border-radius:17px;padding:0;}
+        QPushButton#jumpToLatest:hover {background:@HOVER@;}
+        QScrollBar:vertical {background:transparent;width:10px;margin:2px;}
+        QScrollBar::handle:vertical {background:@SCROLL@;border-radius:3px;min-height:26px;}
+        QScrollBar::handle:vertical:hover {background:@MUTED@;}
+        QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+        QStatusBar {padding:2px 8px;font-size:12px;}
     )");
     const struct { const char *token; const char *darkValue; const char *lightValue; } colors[] = {
-        {"@WINDOW@", "#171719", "#f7f8fa"}, {"@SIDEBAR@", "#1d1d20", "#edf0f4"},
+        {"@WINDOW@", "#19191d", "#ffffff"}, {"@SIDEBAR@", "#202025", "#f7f7fa"},
+        {"@COMPOSER@", "#26262c", "#fdfdff"}, {"@LINE@", "#313138", "#e8e8ef"},
+        {"@SEND@", "#eaeafd", "#302c4b"}, {"@SENDTEXT@", "#28243c", "#ffffff"},
+        {"@SENDHOVER@", "#ffffff", "#5044a0"}, {"@SCROLL@", "#46464f", "#c9cad4"},
         {"@SURFACE@", "#252529", "#ffffff"}, {"@FIELD@", "#242428", "#ffffff"},
         {"@TEXT@", "#eef0f3", "#20242b"}, {"@MUTED@", "#b5bbc5", "#526070"},
-        {"@BORDER@", "#434650", "#c4cbd5"}, {"@BUTTON@", "#2d3036", "#e9edf3"},
-        {"@HOVER@", "#393e49", "#dce5f1"}, {"@PRESSED@", "#46536a", "#cdd9e9"},
+        {"@BORDER@", "#44444e", "#d6d6e1"}, {"@BUTTON@", "#303039", "#f4f4f7"},
+        {"@HOVER@", "#36363f", "#ededf5"}, {"@PRESSED@", "#414151", "#dfdfec"},
         {"@SELECTED@", "#4168aa", "#315b9d"}, {"@SELECTED_HOVER@", "#31568f", "#244c86"},
-        {"@ACCENT@", "#a9c6fa", "#315b9d"}, {"@PRIMARY@", "#d7d9df", "#315b9d"},
+        {"@ACCENT@", "#b6b5ff", "#594dc1"}, {"@PRIMARY@", "#dbdafe", "#584ab8"},
         {"@PRIMARY_TEXT@", "#18181b", "#ffffff"}, {"@PRIMARY_HOVER@", "#ffffff", "#244c86"},
         {"@DISABLED_BG@", "#292b30", "#e8ebef"}, {"@DISABLED_TEXT@", "#aeb3bd", "#65707f"},
         {"@NOTICE@", "#dcc38d", "#765010"}
@@ -602,6 +763,13 @@ void MainWindow::applyTheme() {
     for (const auto &color : colors)
         css.replace(QLatin1StringView(color.token), QLatin1StringView(dark ? color.darkValue : color.lightValue));
     setStyleSheet(css);
+    setWindowIcon(WorkbenchIcons::icon("brand",chat::ink()));
+    for (auto *b:findChildren<QAbstractButton *>()) {
+        const auto glyph=b->property("glyph").toString();
+        if (!glyph.isEmpty()) b->setIcon(WorkbenchIcons::icon(glyph,b->property("example").toBool()?chat::accent():chat::ink()));
+    }
+    if (auto *a=search_->findChild<QAction *>("searchGlyph")) a->setIcon(WorkbenchIcons::icon("search",chat::muted()));
+    sendButton_->setIcon(WorkbenchIcons::icon("send",dark?"#28243c":"#ffffff"));
     if (chat_) renderChat();
 }
 
@@ -612,6 +780,7 @@ QJsonValue MainWindow::request(const QString &method, const QJsonObject &params)
 }
 void MainWindow::refresh() { refreshProjects(); refreshProviders(); refreshFiles(); refreshSchedules(); refreshMessages(); refreshEvents(); refreshPending(); refreshUsage(); refreshJobs(); }
 void MainWindow::refreshProjects() {
+    const auto previousScroll=navigation_->verticalScrollBar()->value();
     const QString previousProject = projectId_;
     const QString previousSession = sessionId_;
     activeTasks_.clear();
@@ -626,6 +795,7 @@ void MainWindow::refreshProjects() {
     }
     taskCount_->setText(QStringLiteral("运行中 %1%2").arg(activeTasks_.size()).arg(
         pendingCount ? QStringLiteral(" · 待确认 %1").arg(pendingCount) : QString()));
+    taskCount_->setVisible(!activeTasks_.isEmpty());
     const QSignalBlocker blocker(navigation_);
     navigation_->clear();
     QTreeWidgetItem *selected = nullptr;
@@ -636,7 +806,7 @@ void MainWindow::refreshProjects() {
         int projectRunning = 0;
         for (const QJsonObject &task : activeTasks_)
             if (task.value("projectId").toString() == projectId) ++projectRunning;
-        auto *group = new QTreeWidgetItem(navigation_, {QStringLiteral("▣  ") + projectName
+        auto *group = new QTreeWidgetItem(navigation_, {projectName
             + (projectRunning ? QStringLiteral("  · %1").arg(projectRunning) : QString())});
         group->setData(0, Qt::UserRole, projectId);
         group->setData(0, Qt::UserRole + 2, projectName);
@@ -651,8 +821,8 @@ void MainWindow::refreshProjects() {
             const QJsonObject task = activeTasks_.value(sessionId);
             const QString pendingName = task.value("pendingName").toString(
                 task.value("pending").toObject().value("name").toString());
-            auto *conversation = new QTreeWidgetItem(group,
-                {(task.isEmpty() ? QString() : pendingName.isEmpty() ? QStringLiteral("● ") : QStringLiteral("◆ ")) + title});
+            auto *conversation = new QTreeWidgetItem(group,{title});
+            conversation->setData(0,Qt::UserRole+3,task.isEmpty()?0:pendingName.isEmpty()?1:2);
             conversation->setData(0, Qt::UserRole, projectId);
             conversation->setData(0, Qt::UserRole + 1, sessionId);
             conversation->setData(0, Qt::UserRole + 2, title);
@@ -665,42 +835,140 @@ void MainWindow::refreshProjects() {
     if (!selected && navigation_->topLevelItemCount() > 0) selected = navigation_->topLevelItem(0);
     if (selected && previousProject.isEmpty() && selected->childCount() > 0) selected = selected->child(0);
     navigation_->setCurrentItem(selected);
+    filterNavigation();
+    if (!previousProject.isEmpty()) navigation_->verticalScrollBar()->setValue(previousScroll);
     projectId_ = selected ? selected->data(0, Qt::UserRole).toString() : QString();
     sessionId_ = selected && selected->parent() ? selected->data(0, Qt::UserRole + 1).toString() : QString();
     switchComposerDraft();
-    const QString title = selected && selected->parent() ? selected->data(0, Qt::UserRole + 2).toString() : QStringLiteral("新对话");
-    conversationTitle_->setText(title.size() > 70 ? title.left(68) + QStringLiteral("…") : title);
-    conversationTitle_->setToolTip(title);
+    setConversationHeading(selected);
 }
-void MainWindow::refreshProviders() {
-    QString selected = providerCombo_->currentData().toString();
-    if (selected.isEmpty()) selected = QSettings().value("last_provider_id").toString();
-    const QSignalBlocker blocker(providerCombo_); providerCombo_->clear();
-    providerProfiles_.clear();
-    int firstConfigured = -1;
-    for (const auto &v : request("providers").toArray()) {
-        const auto p = v.toObject();
-        providerProfiles_.insert(p.value("id").toString(), p);
-        if (!p.value("enabled").toBool(true)) continue;
-        const QJsonArray modalities = p.value("modalities").toArray();
-        const QString capability = modalities.contains("video") ? " · 视频" : modalities.contains("image") ? " · 图文" : " · 文本";
-        providerCombo_->addItem(p.value("name").toString() + " · " + p.value("model").toString() + capability,
-                                p.value("id").toString());
-        if (firstConfigured < 0 && !p.value("model").toString().isEmpty()) firstConfigured = providerCombo_->count() - 1;
+
+void MainWindow::openCapabilities(bool models) {
+    auto *dialog=dynamic_cast<CapabilityDialog *>(findChild<QDialog *>("capabilityDialog",Qt::FindDirectChildrenOnly));
+    if (!dialog || !dialog->isVisible()) {
+        dialog=new CapabilityDialog(backend_,this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog,&QDialog::finished,this,[this,dialog]{
+            const auto target=dialog->selectedProviderId();
+            refreshProviders();
+            const int index=providerCombo_->findData(target);
+            if (!target.isEmpty() && index>=0) {
+                providerCombo_->setCurrentIndex(index);
+                QSettings().setValue("last_provider_id",target);
+                composer_->setFocus();
+            }
+            updateRunControls(); updateWelcome();
+        });
+        dialog->show();
     }
-    int index = providerCombo_->findData(selected); if (index < 0) index = firstConfigured;
-    if (index < 0 && providerCombo_->count() > 0) index = 0;
+    if (models) dialog->focusModels(providerCombo_->currentData().toString());
+    dialog->raise(); dialog->activateWindow();
+}
+
+void MainWindow::filterNavigation() {
+    const auto filter=search_->text().trimmed();
+    if (!filter.isEmpty()) tabs_->setCurrentIndex(0);
+    const QSignalBlocker blocker(navigation_);
+    for (int i=0;i<navigation_->topLevelItemCount();++i) {
+        auto *g=navigation_->topLevelItem(i);
+        const auto name=g->data(0,Qt::UserRole+2).toString();
+        const bool match=filter.isEmpty() || name.contains(filter,Qt::CaseInsensitive);
+        bool any=match;
+        for (int j=0;j<g->childCount();++j) {
+            auto *c=g->child(j);
+            const bool show=match || c->data(0,Qt::UserRole+2).toString().contains(filter,Qt::CaseInsensitive);
+            c->setHidden(!show); any|=show;
+        }
+        g->setHidden(!any);
+        g->setExpanded(!filter.isEmpty() || !collapsedProjects_.contains(g->data(0,Qt::UserRole).toString()));
+    }
+}
+void MainWindow::toggleSidebar(bool visible) {
+    sidebar_->setVisible(visible);
+    expandSidebar_->setVisible(!visible);
+}
+void MainWindow::setConversationHeading(QTreeWidgetItem *item) {
+    const auto *group=item && item->parent() ? item->parent() : item;
+    currentProjectName_=group ? group->data(0,Qt::UserRole+2).toString() : QString();
+    const auto title=item && item->parent() ? item->data(0,Qt::UserRole+2).toString() : QStringLiteral("新对话");
+    conversationTitle_->setText(title); conversationTitle_->setToolTip(title.toHtmlEscaped());
+    projectCrumb_->setVisible(group!=nullptr && width()>=970);
+    projectCrumb_->setText(projectCrumb_->fontMetrics().elidedText(currentProjectName_,Qt::ElideMiddle,132)+"    / ");
+    projectCrumb_->setToolTip(group ? group->toolTip(0) : "");
+}
+void MainWindow::adjustComposer() {
+    if (!composer_) return;
+    if (review_ && !pending_.isEmpty()) {
+        const auto name=pending_.value("name").toString();
+        const bool brief=name=="ask_user" || name=="model_budget";
+        const bool compact=height()<700 || !stagedAttachments_.isEmpty();
+        const int detailsHeight=brief ? 76 : (compact ? 108 : 172);
+        if (review_->minimumHeight()!=detailsHeight) review_->setFixedHeight(detailsHeight);
+    }
+    const int lines=qMax(1,composer_->document()->lineCount());
+    const int limit=height()<690 || (reviewPanel_ && reviewPanel_->isVisible()) ? 82 : 174;
+    const int desired=qBound(55,lines*composer_->fontMetrics().lineSpacing()+20,limit);
+    if (desired!=composer_->height()) composer_->setFixedHeight(desired);
+}
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    if (!composer_) return;
+    projectCrumb_->setVisible(!currentProjectName_.isEmpty() && width()>=970);
+    adjustComposer();
+}
+void MainWindow::updateWelcome() {
+    if (!pages_ || !providerCombo_) return;
+    const bool empty=messages_.isEmpty() && !(running_ && sessionId_==activeSessionId_);
+    pages_->setCurrentWidget(empty ? welcome_ : chat_);
+    const bool needsModel=providerCombo_->currentIndex()<0;
+    const bool needsProject=projectId_.isEmpty();
+    setupButton_->setVisible(needsModel || needsProject);
+    suggestions_->setVisible(!needsModel && !needsProject);
+    welcomeTitle_->setText("今天想完成什么？");
+    setupButton_->setText(needsModel ? "连接模型" : "打开项目");
+    welcomeText_->setText(needsModel ? "先在能力中心连接模型，支持智增增、其他聚合平台、厂商 API 和 Ollama。"
+        : needsProject ? "选择一个工作目录，开始编程、管理文件或检索资料。"
+        : "在 "+oneLine(currentProjectName_,32)+" 中开始一段新对话");
+}
+
+void MainWindow::refreshProviders() {
+    QString selected=providerCombo_->currentData().toString();
+    if (selected.isEmpty()) selected=QSettings().value("last_provider_id").toString();
+    const QSignalBlocker blocker(providerCombo_);
+    providerCombo_->clear(); providerProfiles_.clear();
+    for (const auto &v:request("providers").toArray()) {
+        const auto p=v.toObject();
+        const auto model=p.value("model").toString();
+        const auto id=p.value("id").toString();
+        providerProfiles_.insert(id,p);
+        if (!p.value("enabled").toBool(true) || model.trimmed().isEmpty()) continue;
+        const auto name=p.value("name").toString().trimmed();
+        const auto modes=p.value("modalities").toArray();
+        const auto capability=modes.contains("video") ? "视频" : modes.contains("image") ? "图文" : "文本";
+        const auto label=name.isEmpty() || name.contains(model,Qt::CaseInsensitive) ? (name.isEmpty()?model:name)
+                          : name+" · "+model;
+        providerCombo_->addItem(label+" · "+capability,id);
+        providerCombo_->setItemData(providerCombo_->count()-1,label+" · "+capability,Qt::ToolTipRole);
+    }
+    int index=providerCombo_->findData(selected);
+    if (index<0 && providerCombo_->count()>0) index=0;
     providerCombo_->setCurrentIndex(index);
-    refreshKeyStatus();
-    renderAttachmentStrip();
+    providerCombo_->setVisible(index>=0);
+    modelSettingsButton_->setVisible(index<0);
+    refreshKeyStatus(); renderAttachmentStrip(); updateWelcome();
 }
 void MainWindow::refreshKeyStatus() {
-    const QString id = providerCombo_->currentData().toString();
-    if (id.isEmpty()) { keyStatus_->setText("密钥：—"); return; }
-    const QString source = request("keySource", {{"providerId", id}}).toString();
-    const QString label = source == "saved" ? "已存系统凭据库" : source == "session" ? "本次运行有效"
-                        : source == "environment" ? "环境变量" : source == "local" ? "本地连接" : "未设置";
-    keyStatus_->setText("密钥：" + label);
+    const auto id=providerCombo_->currentData().toString();
+    const auto source=id.isEmpty() ? QString() : request("keySource",{{"providerId",id}}).toString();
+    const QString label=source=="saved" ? "已存系统凭据库" : source=="session" ? "本次运行有效"
+                        : source=="environment" ? "环境变量" : source=="local" ? "本地连接" : "未设置";
+    keyStatus_->setText("密钥："+label);
+    providerCombo_->setToolTip(providerCombo_->currentText().toHtmlEscaped()+"\n"+keyStatus_->text()
+                               +"\n切换后用于下一轮。配置连接请打开能力中心。");
+    if (auto *manage=findChild<QPushButton *>("manageModels")) {
+        manage->setText("管理模型");
+        manage->setToolTip(id.isEmpty()?"打开能力中心的模型连接":keyStatus_->text()+"\n打开能力中心的模型连接");
+    }
 }
 void MainWindow::refreshSessions() {
     refreshProjects();
@@ -724,254 +992,197 @@ void MainWindow::refreshMessages() {
     renderChat();
 }
 void MainWindow::renderChat() {
-    auto *scroll = chat_->verticalScrollBar();
-    const bool nearBottom = !preserveScrollOnce_ && scroll->value() >= scroll->maximum() - 35;
-    const int previous = scroll->value();
-    preserveScrollOnce_ = false;
-    const bool dark = ThemeManager::instance().dark();
-    const auto themed = [dark](QString fragment) {
-        if (dark) return fragment;
-        const struct { const char *before; const char *after; } colors[] = {
-            {"#171719", "#f7f8fa"}, {"#e8e8ea", "#20242b"},
-            {"#dddde0", "#20242b"}, {"#a9a9af", "#526070"},
-            {"#303035", "#e7ebf1"}, {"#f0f0f1", "#20242b"},
-            {"#dddde1", "#303842"}, {"#b2b2ba", "#526070"},
-            {"#b9bac2", "#245a9f"}, {"#222226", "#edf0f4"},
-            {"#9b9ca5", "#526070"}, {"#b9bac4", "#245a9f"},
-            {"#9daed4", "#225ba9"}, {"#ededf0", "#20242b"},
-            {"#9d9ea7", "#245a9f"}, {"#e8e8eb", "#20242b"},
-            {"#a0a0a8", "#526070"}, {"#b8a788", "#79530e"}
-        };
-        for (const auto &color : colors)
-            fragment.replace(QLatin1StringView(color.before), QLatin1StringView(color.after));
-        return fragment;
+    if (!chat_ || !pages_) return;
+    const bool preserve=preserveScrollOnce_;
+    preserveScrollOnce_=false;
+    updateWelcome();
+    QVector<ChatRow> rows;
+    replyTexts_.clear();
+    const auto action=[](const QString &verb,const QString &id) {
+        return "workbench://"+verb+"/"+QString::fromLatin1(QUrl::toPercentEncoding(id));
     };
-    QString body = themed("<html><body style='background:#171719;color:#e8e8ea;font-family:Microsoft YaHei UI,Noto Sans CJK SC;font-size:15px;'>");
-    if (messages_.isEmpty()) {
-        body += themed("<div style='margin:70px 15%;font-size:18px;color:#dddde0;'>开始一个新对话</div>"
-                       "<div style='margin:0 15%;color:#a9a9af;'>描述编程、电脑操作或知识问答任务。发送后点击本轮「工作流」查看模型选择的路径和调用记录。</div>");
-    }
+    const auto pushUser=[&rows](const QJsonObject &message) {
+        QStringList names;
+        for (const auto &a:message.value("meta").toObject().value("attachments").toArray())
+            names << a.toObject().value("name").toString();
+        QString text=message.value("content").toString();
+        if (!names.isEmpty()) text=names.join("   ·   ")+"\n"+text;
+        if (!text.trimmed().isEmpty()) rows.append({ChatRow::User,text,{}});
+    };
     struct MessageTurn {
         QJsonObject user;
-        QVector<QJsonObject> steers;
-        QVector<QJsonObject> assistants;
-        QVector<QJsonObject> tools;
-        QVector<QJsonObject> notices;
+        QVector<QJsonObject> steers, assistants, tools, notices;
     };
-    QVector<MessageTurn> messageTurns;
-    for (const auto &value : messages_) {
-        const QJsonObject message = value.toObject();
-        const QString role = message.value("role").toString();
-        if (role == "user" && (!message.value("meta").toObject().value("steer").toBool() || messageTurns.isEmpty())) {
-            messageTurns.push_back({message, {}, {}, {}, {}});
-            continue;
+    QVector<MessageTurn> messages;
+    for (const auto &value:messages_) {
+        const auto m=value.toObject();
+        const auto role=m.value("role").toString();
+        if (role=="user" && (!m.value("meta").toObject().value("steer").toBool() || messages.isEmpty())) {
+            messages.append(MessageTurn{m}); continue;
         }
-        if (messageTurns.isEmpty()) messageTurns.push_back({});
-        auto &turn = messageTurns.last();
-        if (role == "user") turn.steers.push_back(message);
-        else if (role == "assistant") turn.assistants.push_back(message);
-        else if (role == "tool") turn.tools.push_back(message);
-        else if (role == "notice") turn.notices.push_back(message);
+        if (messages.isEmpty()) messages.append(MessageTurn{});
+        auto &turn=messages.last();
+        if (role=="user") turn.steers.append(m);
+        else if (role=="assistant") turn.assistants.append(m);
+        else if (role=="tool") turn.tools.append(m);
+        else if (role=="notice") turn.notices.append(m);
     }
-    QVector<int> eventTurnForMessage(messageTurns.size(), -1);
-    int candidate = messageTurns.size() - 1;
-    for (int i = turns_.size() - 1; i >= 0 && candidate >= 0; --i) {
-        const QString prompt = turns_[i].prompt;
-        if (!prompt.isEmpty()) {
-            while (candidate >= 0 && messageTurns[candidate].user.value("content").toString() != prompt) --candidate;
-        }
-        if (candidate >= 0) eventTurnForMessage[candidate--] = i;
+    QVector<int> records(messages.size(),-1);
+    int candidate=int(messages.size())-1;
+    for (int i=int(turns_.size())-1;i>=0 && candidate>=0;--i) {
+        const auto &prompt=turns_.at(i).prompt;
+        int match=candidate;
+        while (!prompt.isEmpty() && match>=0 && messages[match].user.value("content").toString()!=prompt) --match;
+        if (match>=0) { records[match]=i; candidate=match-1; }
     }
-    for (int index = 0; index < messageTurns.size(); ++index) {
-        const auto &turn = messageTurns[index];
-        const TurnDisplay *eventTurn = eventTurnForMessage[index] >= 0 ? &turns_[eventTurnForMessage[index]] : nullptr;
-        const bool active = eventTurn && running_ && sessionId_ == activeSessionId_ && eventTurn->id == activeTurnId_;
-        const QString userContent = turn.user.value("content").toString();
-        if (!userContent.isEmpty()) {
-            body += themed("<table width='100%' cellspacing='0' cellpadding='0' style='margin-top:20px;'><tr><td width='38%'></td>"
-                           "<td width='62%' bgcolor='#303035' style='padding:12px 16px;color:#f0f0f1;'>")
-                    + markdownText(userContent.left(16000)) + "</td></tr></table>";
-        }
-        const QJsonArray userAttachments = turn.user.value("meta").toObject().value("attachments").toArray();
-        if (!userAttachments.isEmpty()) {
-            body += themed("<div style='margin:5px 0 10px 38%;color:#aeb2bd;'>附件：");
-            for (const QJsonValue &value : userAttachments) {
-                const QJsonObject item = value.toObject();
-                body += "<span style='display:inline-block;margin:2px 6px 2px 0;padding:5px 9px;border:1px solid #555b68;border-radius:7px;'>"
-                    + html(item.value("name").toString()) + "</span>";
-            }
-            body += "</div>";
-        }
-        for (const QJsonObject &steer : turn.steers)
-            body += themed("<div style='margin:8px 0 8px 38%;padding:9px 14px;background:#303035;color:#dddde1;'>")
-                    + markdownText(steer.value("content").toString().left(8000)) + "</div>";
+    for (int i=0;i<messages.size();++i) {
+        const auto &turn=messages.at(i);
+        const auto *events=records[i]<0 ? nullptr : &turns_.at(records[i]);
+        const auto turnId=events ? events->id : "archive-"+QString::number(turn.user.value("id").toInteger())+"-"+QString::number(i);
+        const bool active=events && running_ && sessionId_==activeSessionId_ && events->id==activeTurnId_;
+        const bool expanded=expandedTurns_.contains(turnId);
+        pushUser(turn.user);
+        for (const auto &steer:turn.steers) pushUser(steer);
 
-        QStringList processItems;
-        QString latest;
-        int readCount = 0, commandCount = 0, editCount = 0, otherCount = 0;
-        QString partial;
-        if (eventTurn) {
-            QString lastAssistantId;
-            for (const QString &itemId : eventTurn->itemIds)
-                if (activityDetails_.value(itemId).value("type").toString() == "assistant") lastAssistantId = itemId;
-            for (const QString &itemId : eventTurn->itemIds) {
-                const QJsonObject detail = activityDetails_.value(itemId);
-                const QJsonObject data = detail.value("data").toObject();
-                const QString type = detail.value("type").toString();
-                if (type == "assistant") {
-                    if (itemId == lastAssistantId && active && data.value("status").toString().isEmpty()) {
-                        const auto kind = data.value("nodeType").toString();
-                        if (kind == "condition") latest = "正在判断分支";
-                        else if (kind == "loop") latest = "正在判断是否继续循环";
+        QVector<ChatRow> details;
+        QString latest,partial,finalText,answerId;
+        int read=0,commands=0,other=0,issues=0;
+        QMap<QString,QString> changes;
+        if (events) {
+            for (const auto &decision:events->decisions)
+                details.append({ChatRow::Note,"分支  ·  "+oneLine(decision,300),{}});
+            for (const auto &id:events->itemIds) {
+                const auto item=activityDetails_.value(id);
+                const auto data=item.value("data").toObject();
+                const auto type=item.value("type").toString(), status=data.value("status").toString();
+                const auto name=data.value("name").toString();
+                const auto agent=data.value("agentName").toString();
+                if (type=="assistant") {
+                    const auto kind=data.value("nodeType").toString();
+                    if (active && status.isEmpty()) {
+                        if (kind=="condition") latest="正在选择分支";
+                        else if (kind=="loop") latest="正在检查循环条件";
                         else {
-                            partial = activityTexts_.value(itemId);
-                            latest = partial.isEmpty() ? "正在请求模型" : "正在生成回复";
+                            partial=activityTexts_.value(id);
+                            latest=partial.isEmpty() ? "正在思考" : "正在回复";
                         }
-                        const auto name = data.value("agentName").toString();
-                        if (!name.isEmpty()) latest = oneLine(name,20) + " · " + latest;
+                        if (!agent.isEmpty()) latest=oneLine(agent,22)+" · "+latest;
                     }
-                    if (data.value("toolCalls").toArray().isEmpty()) continue;
-                    ++otherCount;
-                } else if (type == "tool" || type == "fileChange") {
-                    const QString name = data.value("name").toString();
-                    if (name == "read_file" || name == "search_code" || name == "list_files") ++readCount;
-                    else if (name == "run_command") ++commandCount;
-                    else if (name == "write_file" || name == "apply_patch" || type == "fileChange") ++editCount;
-                    else ++otherCount;
-                } else if (type == "question") ++otherCount;
-                else continue;
-                latest = type == "assistant" ? QStringLiteral("已生成中间回复") : toolLabel(data);
-                const QString status = data.value("status").toString();
-                const QString mark = status == "failed" ? QStringLiteral("⚠ ") : status.isEmpty() ? QStringLiteral("◌ ") : QStringLiteral("✓ ");
-                processItems.push_back(themed("<div style='margin:5px 0 5px 16px;color:#b2b2ba;'>") + mark
-                                       + themed("<a style='color:#b9bac2;text-decoration:none;' href='workbench://item/")
-                                       + QString::fromLatin1(QUrl::toPercentEncoding(itemId)) + "'>"
-                                       + html(latest) + "</a></div>");
-            }
-            for (const QJsonObject &assistant : turn.assistants) {
-                if (!assistant.value("meta").toObject().value("workflow_internal").toBool()) continue;
-                const QString content = assistant.value("content").toString();
-                if (content.trimmed().isEmpty()) continue;
-                ++otherCount;
-                processItems.push_back(themed(QStringLiteral("<div style='margin:7px 0 7px 16px;color:#b2b2ba;'>智能体交接 · "))
-                                       + markdownText(content.left(1800)) + "</div>");
-            }
-        } else {
-            for (int i = 0; i + 1 < turn.assistants.size(); ++i) {
-                const QString content = turn.assistants[i].value("content").toString();
-                if (!content.trimmed().isEmpty()) {
-                    ++otherCount;
-                    processItems.push_back(themed("<div style='margin:7px 0 7px 16px;color:#b2b2ba;'>")
-                                           + markdownText(content.left(4000)) + "</div>");
+                    // Assistant text belongs to the reply or the handoff, never count
+                    // the same model tool request again as a second operation.
+                    continue;
                 }
-            }
-            for (const QJsonObject &tool : turn.tools) {
-                ++otherCount;
-                const QString name = tool.value("meta").toObject().value("name").toString("工具");
-                processItems.push_back(themed("<div style='margin:5px 0 5px 16px;color:#b2b2ba;'>⚙ ") + html(name)
-                                       + " · " + html(oneLine(safeOutput(tool.value("content").toString()), 150)) + "</div>");
-            }
-        }
-        if (eventTurn && active && latest.isEmpty())
-            latest = partial.isEmpty() ? QStringLiteral("正在请求模型") : QStringLiteral("正在生成回复");
-        const bool hasDecisions = eventTurn && !eventTurn->decisions.isEmpty();
-        const bool hasProcess = !processItems.isEmpty() || active || eventTurn;
-        if (hasProcess) {
-            QString summary;
-            if (active) summary = "正在处理";
-            else summary = "查看本轮过程";
-            QStringList counts;
-            if (hasDecisions) counts << QStringLiteral("分支判断 %1 次").arg(eventTurn->decisions.size());
-            if (readCount) counts << QStringLiteral("读取/搜索 %1 次").arg(readCount);
-            if (commandCount) counts << QStringLiteral("运行 %1 条命令").arg(commandCount);
-            if (editCount) counts << QStringLiteral("编辑 %1 个文件").arg(editCount);
-            if (otherCount) counts << QStringLiteral("其他 %1 项").arg(otherCount);
-            if (active && !latest.isEmpty()) counts << latest;
-            if (!counts.isEmpty()) summary += " · " + counts.join(" · ");
-            const QString toggleId = eventTurn ? eventTurn->id : sessionId_ + "-message-" + QString::number(index);
-            const bool expanded = expandedTurns_.contains(toggleId);
-            body += themed("<div style='margin:16px 13% 8px 2px;padding:8px 11px;color:#9b9ca5;background:#222226;'>");
-            if (!processItems.isEmpty() || active || hasDecisions)
-                body += themed("<a style='color:#b9bac4;text-decoration:none;' href='workbench://turn/")
-                    + QString::fromLatin1(QUrl::toPercentEncoding(toggleId)) + "'>"
-                    + html(summary) + (expanded ? QStringLiteral("  ▴") : QStringLiteral("  ▾")) + "</a>";
-            if (eventTurn)
-                body += themed(" &nbsp; <a style='color:#9daed4;text-decoration:none;' href='workbench://flow/")
-                        + QString::fromLatin1(QUrl::toPercentEncoding(eventTurn->id)) + "'>工作流"
-                        + (eventTurn->routeName.isEmpty() ? QString() : " · "+html(oneLine(eventTurn->routeName,24)))+" ↗</a>";
-            if (expanded && hasDecisions)
-                for (const auto &decision : eventTurn->decisions)
-                    body += themed("<div style='margin:5px 0 5px 16px;color:#b2b2ba;'>") + html(decision) + "</div>";
-            if (expanded) for (const QString &row : processItems) body += row;
-            body += "</div>";
-        }
-        QJsonObject finalAssistant;
-        for (int i = turn.assistants.size() - 1; i >= 0; --i) {
-            const QJsonObject candidate = turn.assistants[i];
-            if (!candidate.value("meta").toObject().value("workflow_internal").toBool()
-                && candidate.value("meta").toObject().value("tool_calls").toArray().isEmpty()
-                && !candidate.value("content").toString().trimmed().isEmpty()) {
-                finalAssistant = turn.assistants[i]; break;
+                if (type!="tool" && type!="fileChange" && type!="question") continue;
+                const bool edit=type=="fileChange" || name=="write_file" || name=="apply_patch";
+                const bool success=status=="completed" || status=="完成";
+                const bool issue=!success && !status.isEmpty();
+                const auto path=data.value("path").toString(data.value("arguments").toObject().value("path").toString());
+                if (issue) ++issues;
+                if (name=="list_files" || name=="read_file" || name=="search_code" || data.value("sourceKind")=="web_search") ++read;
+                else if (name=="run_command" || name=="start_background_job") ++commands;
+                else if (edit && success && !data.value("unchanged").toBool() && !path.isEmpty()) changes.insert(path,id);
+                else ++other;
+                const QString result=data.value("unchanged").toBool() ? "未变化" : success ? "完成"
+                    : status=="declined" ? "拒绝" : status=="interrupted" || status=="cancelled" ? "中断"
+                    : issue ? "失败" : active ? "进行中" : "未完成";
+                const auto caption=oneLine(toolLabel(data),105);
+                if (active && status.isEmpty()) latest=oneLine(caption,50);
+                details.append({ChatRow::Step,{},{{caption+"   ·   "+result,action("item",id),
+                    issue ? "warning" : name=="run_command" ? "terminal" : edit ? "files"
+                      : name.startsWith("source_") ? "globe" : "search"}}});
             }
         }
-        const QString finalText = finalAssistant.value("content").toString();
-        if (!finalText.isEmpty()) {
-            body += themed("<div style='margin:20px 12% 22px 2px;padding:3px 2px;color:#ededf0;'>")
-                    + markdownText(finalText.left(50000));
-            const QString messageId = finalAssistant.value("id").isString()
-                ? finalAssistant.value("id").toString() : QString::number(finalAssistant.value("id").toInteger());
-            if (!messageId.isEmpty() && messageId != "0")
-                body += themed("<div style='margin-top:10px;font-size:12px;'><a style='color:#9d9ea7;text-decoration:none;' href='workbench://branch/")
-                        + QString::fromLatin1(QUrl::toPercentEncoding(messageId)) + "'>分支到新聊天 ↗</a></div>";
-            body += "</div>";
-        } else if (active && !partial.isEmpty()) {
-            body += themed("<div style='margin:19px 12% 20px 2px;color:#e8e8eb;'>"
-                           "<span style='color:#a0a0a8;font-size:12px;'>正在生成</span>")
-                    + markdownText(partial.right(30000)) + "</div>";
-        }
-        if (eventTurn) for (const QJsonValue &value : jobs_) {
-            const QJsonObject job = value.toObject();
-            if (job.value("turnId").toString() != eventTurn->id) continue;
-            const QString jobId = job.value("jobId").toString();
-            if (jobId.isEmpty()) continue;
-            const QString state = job.value("status").toString();
-            const QString stateText = state == "running" || state == "starting" ? QStringLiteral("运行中")
-                : state == "completed" ? QStringLiteral("已完成")
-                : state == "cancelled" ? QStringLiteral("已取消")
-                : state == "timed_out" ? QStringLiteral("已超时")
-                : state == "interrupted" ? QStringLiteral("已中断") : QStringLiteral("失败");
-            const QString percent = job.value("percent").isDouble()
-                ? QStringLiteral(" · %1%").arg(qRound(job.value("percent").toDouble())) : QString();
-            const QProcess *viewer = jobViewers_.value(jobId, nullptr);
-            const bool visible = viewer && viewer->state() != QProcess::NotRunning;
-            body += themed("<div style='margin:8px 12% 8px 2px;padding:9px 12px;background:#222226;color:#dddde0;'>")
-                + html(job.value("title").toString()) + QStringLiteral(" · ") + stateText + percent
-                + themed(" &nbsp; <a style='color:#9daed4;text-decoration:none;' href='workbench://job/")
-                + QString::fromLatin1(QUrl::toPercentEncoding(jobId)) + "'>"
-                + (visible ? QStringLiteral("隐藏进度") : QStringLiteral("显示进度")) + " ↗</a></div>";
-        }
-        if (finalText.isEmpty()) {
-            const bool hasTurnReason = eventTurn && !active
-                && (eventTurn->status == "failed" || eventTurn->status == "interrupted")
-                && !eventTurn->reason.trimmed().isEmpty();
-            if (hasTurnReason)
-                body += themed("<div style='margin:10px 12% 10px 2px;color:#b8a788;'>")
-                        + html(eventTurn->status == "failed" ? QStringLiteral("任务失败：") : QStringLiteral("任务已中断："))
-                        + html(eventTurn->reason) + "</div>";
-            QSet<QString> displayedNotices;
-            for (const QJsonObject &notice : turn.notices) {
-                const QString content = notice.value("content").toString().trimmed();
-                if (content.isEmpty() || displayedNotices.contains(content)
-                    || (hasTurnReason && content == eventTurn->reason.trimmed())) continue;
-                displayedNotices.insert(content);
-                body += themed("<div style='margin:10px 12% 10px 2px;color:#b8a788;'>")
-                        + markdownText(content.left(2000)) + "</div>";
+        if (!events || events->itemIds.isEmpty()) {
+            for (const auto &tool:turn.tools) {
+                ++other;
+                details.append({ChatRow::Note,tool.value("meta").toObject().value("name").toString("工具")
+                        +"  ·  "+oneLine(safeOutput(tool.value("content").toString()),220),{}});
             }
+        }
+        for (const auto &m:turn.assistants) {
+            const auto meta=m.value("meta").toObject();
+            const auto content=m.value("content").toString();
+            if (content.trimmed().isEmpty()) continue;
+            if (meta.value("workflow_internal").toBool() || !meta.value("tool_calls").toArray().isEmpty()) {
+                const auto author=meta.value("agent_name").toString("助手");
+                details.append({ChatRow::Note,author+"  ·  "+oneLine(content,380),{}});
+                continue;
+            }
+            if (!finalText.isEmpty()) details.append({ChatRow::Note,oneLine(finalText,380),{}});
+            finalText=content; answerId=m.value("id").toVariant().toString();
+        }
+
+        if (active || !details.isEmpty()) {
+            QStringList summary;
+            if (active) {
+                const auto pendingName=pending_.value("name").toString();
+                if (!pendingName.isEmpty()) latest=pendingName=="ask_user" ? "等待你的回答" : "等待你确认";
+                summary << (latest.isEmpty() ? "正在处理" : latest);
+            } else {
+                int duration=events ? int(QDateTime::fromString(events->startedAt,Qt::ISODateWithMs)
+                         .secsTo(QDateTime::fromString(events->finishedAt,Qt::ISODateWithMs))) : 0;
+                if (duration>0) summary << (duration<60 ? QString("用时 %1 秒").arg(duration)
+                                        : QString("用时 %1 分 %2 秒").arg(duration/60).arg(duration%60));
+                else summary << (expanded ? "收起过程" : "查看过程");
+            }
+            if (read) summary << QString("检索 %1 次").arg(read);
+            if (commands) summary << QString("命令 %1 条").arg(commands);
+            if (other && !active) summary << QString("操作 %1 次").arg(other);
+            if (issues) summary << QString("%1 项未成功").arg(issues);
+            QList<ChatLink> labels;
+            if (details.isEmpty()) labels.append({summary.join("   ·   "),{},"sparkle"});
+            else labels.append({summary.join("   ·   "),action("turn",turnId),expanded ? "down" : "right"});
+            if (active && events) labels.append({"工作流",action("flow",turnId),"workflow"});
+            rows.append({active ? ChatRow::Running : ChatRow::Summary,{},labels});
+            if (expanded) rows+=details;
+        }
+        if (!finalText.isEmpty()) rows.append({ChatRow::Answer,finalText,{}});
+        else if (active && !partial.isEmpty()) rows.append({ChatRow::Answer,partial,{}});
+        QString reason;
+        if (events && !active && (events->status=="failed" || events->status=="interrupted")) {
+            reason=events->reason.trimmed();
+            const auto title=events->status=="failed" ? "任务失败" : "任务已停止";
+            rows.append({ChatRow::Problem,title+(reason.isEmpty()?QString():"  ·  "+reason),{}});
+        }
+        QSet<QString> notices;
+        for (const auto &notice:turn.notices) {
+            const auto msg=notice.value("content").toString().trimmed();
+            if (msg.isEmpty() || notices.contains(msg) || msg==reason || msg==finalText) continue;
+            notices.insert(msg);
+            rows.append({ChatRow::Problem,msg,{}});
+        }
+        if (!changes.isEmpty()) {
+            const auto key="changes-"+turnId;
+            const bool open=expandedTurns_.contains(key);
+            rows.append({ChatRow::Changes,{},{{QString("已修改 %1 个文件").arg(changes.size()),action("turn",key),open?"down":"right"}}});
+            if (open) for (auto it=changes.cbegin();it!=changes.cend();++it)
+                rows.append({ChatRow::Step,{},{{it.key(),action("item",it.value()),"files"}}});
+        }
+        if (events) for (const auto &entry:jobs_) {
+            const auto job=entry.toObject();
+            if (job.value("turnId").toString()!=turnId) continue;
+            const auto id=job.value("jobId").toString(), state=job.value("status").toString();
+            if (id.isEmpty()) continue;
+            const auto stateText=state=="running" || state=="starting" ? "运行中" : state=="completed" ? "已完成"
+                : state=="cancelled" ? "已取消" : state=="timed_out" ? "已超时" : state=="interrupted" ? "已中断" : "失败";
+            const QString percent=job.value("percent").isDouble() ? QString(" %1%").arg(qRound(job.value("percent").toDouble())) : QString();
+            const auto *viewer=jobViewers_.value(id,nullptr);
+            const bool visible=viewer && viewer->state()!=QProcess::NotRunning;
+            rows.append({ChatRow::Job,oneLine(job.value("title").toString(),65)+"  ·  "+stateText+percent,
+                         {{visible ? "隐藏进度" : "显示进度",action("job",id),"clock"}}});
+        }
+        if (!active) {
+            QList<ChatLink> links;
+            if (!finalText.isEmpty() && !answerId.isEmpty() && answerId!="0") {
+                replyTexts_.insert(answerId,finalText);
+                links.append({"复制",action("copy",answerId),"copy"});
+                links.append({"分支到新聊天",action("branch",answerId),"branch"});
+            }
+            if (events) links.append({"工作流",action("flow",turnId),"workflow"});
+            if (!links.isEmpty()) rows.append({ChatRow::Actions,{},links});
         }
     }
-    body += "</body></html>";
-    chat_->setHtml(body);
-    scroll->setValue(nearBottom ? scroll->maximum() : qMin(previous, scroll->maximum()));
+    chat_->present(composerSessionKey_,std::move(rows),preserve);
 }
 void MainWindow::refreshEvents() {
     turns_.clear(); turnIndices_.clear(); activityTexts_.clear(); activityDetails_.clear();
@@ -982,7 +1193,8 @@ void MainWindow::refreshEvents() {
         if (id.isEmpty()) continue;
         turnIndices_.insert(id, turns_.size());
         turns_.push_back({id, record.value("prompt").toString(), record.value("status").toString(),
-                          record.value("reason").toString(), {}});
+                          record.value("reason").toString(), {}, {}, {},
+                          record.value("startedAt").toString(),record.value("finishedAt").toString()});
     }
     QVector<QJsonObject> events;
     qint64 afterId = 0;
@@ -1065,6 +1277,7 @@ void MainWindow::handleTaskEvent(const QString &name, const QJsonObject &data) {
         turn.routeName = data.value("routeName").toString();
         turn.prompt = data.value("prompt").toString(turn.prompt);
         turn.status = "inProgress";
+        if (turn.startedAt.isEmpty()) turn.startedAt=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         if (!replayingEvents_) {
             activeSessionId_ = eventSession; activeTurnId_ = turnId; running_ = true;
             modelCallsUsed_ = 0;
@@ -1077,6 +1290,7 @@ void MainWindow::handleTaskEvent(const QString &name, const QJsonObject &data) {
     if (name == "turnCompleted") {
         turn.status = data.value("status").toString();
         turn.reason = data.value("reason").toString();
+        if (turn.finishedAt.isEmpty()) turn.finishedAt=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         if (!replayingEvents_) {
             expandedTurns_.remove(turnId);
             running_ = false; activeTurnId_.clear();
@@ -1091,8 +1305,8 @@ void MainWindow::handleTaskEvent(const QString &name, const QJsonObject &data) {
         return;
     }
     if (name != "itemStarted" && name != "itemDelta" && name != "itemCompleted") return;
-    const QString itemId = data.value("itemId").toString();
-    if (itemId.isEmpty()) return;
+    if (data.value("itemId").toString().isEmpty()) return;
+    const QString itemId = turnId+":"+data.value("itemId").toString();
     const QString type = data.value("type").toString();
     if (!turn.itemIds.contains(itemId)) turn.itemIds.push_back(itemId);
     QJsonObject details = activityDetails_.value(itemId);
@@ -1133,14 +1347,15 @@ void MainWindow::switchComposerDraft() {
 }
 void MainWindow::updateRunControls() {
     const bool canSteer = running_ && !sessionId_.isEmpty() && sessionId_ == activeSessionId_;
-    sendButton_->setEnabled(true);
     sendButton_->setText(canSteer ? "补充" : "发送");
+    cancelButton_->setVisible(canSteer);
     cancelButton_->setEnabled(canSteer);
     approvalMode_->setEnabled(!projectId_.isEmpty());
     sendButton_->setToolTip(canSteer ? QStringLiteral("立即补充当前任务；下一次模型请求将看到这条指示") : QString());
     cancelButton_->setToolTip(canSteer ? QStringLiteral("停止当前会话的任务") : QString());
     composer_->setPlaceholderText(canSteer ? "输入要立即加入当前任务的补充或纠正…" : "描述任务，或提出问题…");
-    composerHint_->setText(canSteer ? "沿用本轮工作流" : "Ctrl+Enter 发送 · 由模型判断分支");
+    composerHint_->setText(canSteer ? "Ctrl+Enter 补充" : "Ctrl+Enter 发送");
+    updateWelcome();
     updateAttachmentControls();
     updateModelCallCount();
     if (modelCallTimer_) {
@@ -1176,9 +1391,12 @@ void MainWindow::queueRefresh() {
     });
 }
 void MainWindow::refreshUsage() {
-    if (sessionId_.isEmpty()) { usage_->setText("用量：—"); return; }
+    if (sessionId_.isEmpty()) { usage_->clear(); return; }
     const auto u = request("usage", {{"sessionId", sessionId_}}).toObject();
-    usage_->setText(QString("输入 %1 · 输出 %2 token%3").arg(u.value("input").toInteger()).arg(u.value("output").toInteger()).arg(u.value("complete").toBool() ? "" : " · 部分未知"));
+    const auto in=u.value("input").toInteger(), out=u.value("output").toInteger();
+    usage_->setText((in || out || !messages_.isEmpty())
+        ? QString("输入 %1  ·  输出 %2 token%3").arg(in).arg(out).arg(u.value("complete").toBool() ? "" : " *") : QString());
+    usage_->setToolTip("本会话累计用量，星号表示部分模型未提供用量。");
 }
 void MainWindow::refreshJobs() {
     jobs_ = sessionId_.isEmpty() ? QJsonArray{} : request("jobs", {{"sessionId", sessionId_}}).toArray();
@@ -1305,9 +1523,8 @@ void MainWindow::showReview(const QJsonObject &pending) {
                                      : fileConflict ? QStringLiteral("取消本次写入")
                                      : commandConflict ? QStringLiteral("取消本次命令") : QStringLiteral("拒绝"));
     reviewPanel_->setVisible(active);
+    adjustComposer();
     if (!active) { answerBox_->clear(); return; }
-    review_->setMinimumHeight(question || modelBudget ? 65 : 130);
-    review_->setMaximumHeight(question || modelBudget ? 125 : 230);
     const QString name = pending.value("name").toString();
     const QString agent = pending.value("agentName").toString();
     const QString agentLine = agent.isEmpty() ? QString() : QStringLiteral("执行智能体：") + agent + '\n';
@@ -1370,8 +1587,8 @@ void MainWindow::showReview(const QJsonObject &pending) {
                                   .arg(name == "write_file" ? (isNewFile ? QStringLiteral("创建文件") : QStringLiteral("写入文件内容"))
                                                               : QStringLiteral("应用局部补丁"),
                                        pending.value("absoluteTarget").toString(path), path, preview));
-        const QString itemId = pending.value("itemId").toString();
-        if (!itemId.isEmpty()) {
+        const QString itemId = pending.value("turnId").toString()+":"+pending.value("itemId").toString();
+        if (!pending.value("itemId").toString().isEmpty()) {
             QJsonObject details = activityDetails_.value(itemId);
             QJsonObject data = details.value("data").toObject();
             data.insert("path", pending.value("target")); data.insert("diff", preview);
@@ -1386,28 +1603,26 @@ void MainWindow::showReview(const QJsonObject &pending) {
             ? QStringLiteral("待批准启动后台任务 · ") + pending.value("title").toString()
             : QStringLiteral("待批准运行命令 · ")
                 + (shell.isEmpty() ? QStringLiteral("系统默认解释器") : shell));
-        review_->setPlainText(riskLine + agentLine + QStringLiteral("操作：%1\n解释器：%2\n工作目录：%3\n最长运行：%4 秒\n\n即将执行的完整命令：\n%5")
+        review_->setPlainText(riskLine + QStringLiteral("即将执行的完整命令：\n%1\n\n").arg(pending.value("command").toString())
+                                  + agentLine + QStringLiteral("操作：%1\n解释器：%2\n工作目录：%3\n最长运行：%4 秒")
                                   .arg(background ? QStringLiteral("启动独立于当前对话轮次的后台任务")
                                                   : QStringLiteral("运行命令"))
                                   .arg(shell.isEmpty() ? QStringLiteral("系统默认") : shell,
                                        pending.value("target").toString())
-                                  .arg(pending.value("timeoutMs").toInt(120000) / 1000)
-                                  .arg(pending.value("command").toString()));
+                                  .arg(pending.value("timeoutMs").toInt(120000) / 1000));
     } else {
         reviewTitle_->setText(QStringLiteral("待确认操作 · ") + name);
         review_->setPlainText(riskLine + agentLine + QStringLiteral("操作类型：%1\n目标：%2")
                                   .arg(name, pending.value("target").toString()));
     }
     if (!question && !modelBudget && !conflict) {
-        const QString serverHint = pending.value("approvalScopeHint").toString().trimmed();
         QString scope = critical
-            ? QStringLiteral("此命令需连续确认三次；自动批准与同程序授权均不能跳过。任一步拒绝即取消命令。")
+            ? QStringLiteral("此命令需连续确认三次，任何一步拒绝即取消。自动批准与同程序授权均不能跳过。")
             : exactCommandScope
-            ? QStringLiteral("同程序授权只看可执行程序名，与参数无关；例如 python.exe -c 的脚本内容变化仍视为同程序。另可选择本会话全部免审批，关键文件破坏性操作仍需三次确认。")
+            ? QStringLiteral("同程序授权按可执行程序名匹配，参数变化也生效。会话免审批还会放行其他高风险操作，破坏系统或软件关键文件仍需三次确认。")
             : explicitApproval
-                ? QStringLiteral("此项为识别出的高风险操作；可批准一次或开启本会话全部免审批。系统或软件关键文件的破坏性命令仍须三次确认。")
-                : QStringLiteral("批准一次仅执行上方操作；本次回答自动批准覆盖当前轮后续普通操作，结束即失效；本会话自动批准覆盖此会话后续普通操作，可在输入框关闭。识别出的高风险操作仍逐项确认；普通命令也可能有未识别的外部效果。");
-        if (!serverHint.isEmpty()) scope = serverHint + "\n" + scope;
+                ? QStringLiteral("此操作风险较高，可批准一次或开启本会话免审批。破坏系统或软件关键文件仍需三次确认。")
+                : QStringLiteral("本次回答自动批准在本轮结束时失效，本会话自动批准可在输入框关闭。两者仅覆盖普通操作，命令可能访问项目外路径。");
         if (name == "start_background_job")
             scope += QStringLiteral("\n后台任务启动后可关闭进度窗口；需在进度窗口明确取消。关闭后端会停止任务。");
         approvalScopeHint_->setText(scope);
@@ -1420,6 +1635,7 @@ void MainWindow::addProject() {
 }
 void MainWindow::addSession() {
     if (projectId_.isEmpty()) { addProject(); if (projectId_.isEmpty()) return; }
+    search_->clear(); tabs_->setCurrentIndex(0); collapsedProjects_.remove(projectId_);
     const QString id = request("addSession", {{"projectId", projectId_}, {"title", "新对话"},
                                                {"providerId", providerCombo_->currentData().toString()}}).toString();
     if (id.isEmpty()) return;
@@ -1537,127 +1753,6 @@ void MainWindow::addSchedule() {
     const QString id = request("addSchedule", {{"projectId", projectId_}, {"sourceSessionId", sessionId_}, {"name", name->text()}, {"prompt", prompt->toPlainText()}, {"providerId", providerCombo_->currentData().toString()}, {"intervalMinutes", interval->value()}}).toString();
     if (!id.isEmpty()) { refreshSchedules(); statusBar()->showMessage("定时规则已保存；桌面关闭后的触发需配置系统计划任务", 10000); }
 }
-void MainWindow::configureProvider(bool createNew) {
-    QDialog dialog(this); dialog.setWindowTitle(createNew ? "新建模型连接" : "模型连接设置"); dialog.resize(670, 570);
-    auto *layout = new QVBoxLayout(&dialog); auto *form = new QFormLayout;
-    auto *name = new QLineEdit(&dialog), *url = new QLineEdit(&dialog), *model = new QLineEdit(&dialog), *keyEnv = new QLineEdit(&dialog), *key = new QLineEdit(&dialog);
-    auto *credentialRef = new QLineEdit(&dialog);
-    auto *platform = new QComboBox(&dialog);
-    platform->addItem("智增增聚合平台", "zhizengzeng");
-    platform->addItem("其他聚合平台", "aggregator");
-    platform->addItem("模型厂商直连", "direct");
-    platform->addItem("本地 Ollama", "ollama");
-    auto *category = new QComboBox(&dialog);
-    category->addItem("全部对话模型", "all"); category->addItem("文本", "text");
-    category->addItem("图文", "image"); category->addItem("视频理解", "video");
-    auto *catalog = new QComboBox(&dialog);
-    const QJsonArray suggestions = request("modelCatalog").toArray();
-    auto *imageInput = new QCheckBox("图片输入", &dialog);
-    auto *videoInput = new QCheckBox("视频输入", &dialog);
-    auto *modalityRow = new QWidget(&dialog);
-    auto *modalityLayout = new QHBoxLayout(modalityRow); modalityLayout->setContentsMargins(0, 0, 0, 0);
-    modalityLayout->addWidget(new QLabel("文本", modalityRow)); modalityLayout->addWidget(imageInput);
-    modalityLayout->addWidget(videoInput); modalityLayout->addStretch();
-    auto *kind = new QComboBox(&dialog); kind->addItems({"openai", "anthropic", "ollama"}); key->setEchoMode(QLineEdit::Password);
-    QJsonObject existing;
-    if (!createNew) {
-        const QString selectedId = providerCombo_->currentData().toString();
-        for (const auto &v : request("providers").toArray()) if (v.toObject().value("id").toString() == selectedId) existing = v.toObject();
-    }
-    name->setText(existing.value("name").toString()); url->setText(existing.value("url").toString()); model->setText(existing.value("model").toString()); keyEnv->setText(existing.value("keyEnv").toString());
-    credentialRef->setText(existing.value("credentialRef").toString());
-    QString platformId = existing.value("platformId").toString(createNew ? "zhizengzeng" : "aggregator");
-    if (platformId == "custom") platformId = "aggregator";
-    const int platformIndex = platform->findData(platformId);
-    platform->setCurrentIndex(qMax(0, platformIndex));
-    const QJsonArray savedModalities = existing.value("modalities").toArray();
-    imageInput->setChecked(savedModalities.contains("image")); videoInput->setChecked(savedModalities.contains("video"));
-    kind->setCurrentText(existing.value("kind").toString("openai"));
-    const auto updatePlaceholder = [url](const QString &value) {
-        url->setPlaceholderText(value == "anthropic" ? "https://api.anthropic.com" : value == "ollama" ? "http://127.0.0.1:11434" : "https://api.example.com/v1");
-    };
-    connect(kind, &QComboBox::currentTextChanged, &dialog, updatePlaceholder);
-    updatePlaceholder(kind->currentText());
-    const auto fillCatalog = [catalog, category, suggestions, model]() {
-        const QString selected = model->text();
-        catalog->clear(); catalog->addItem("从预置目录选择模型…", QJsonObject());
-        for (const QJsonValue &value : suggestions) {
-            const QJsonObject item = value.toObject();
-            const QString filter = category->currentData().toString();
-            if (filter != "all" && !item.value("modalities").toArray().contains(filter)) continue;
-            const QString label = item.value("vendor").toString() + " · " + item.value("model").toString();
-            catalog->addItem(label, item);
-            if (item.value("model").toString() == selected) catalog->setCurrentIndex(catalog->count() - 1);
-        }
-    };
-    connect(category, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, fillCatalog);
-    connect(catalog, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
-            [catalog, name, kind, url, model, credentialRef, imageInput, videoInput](int index) {
-        const QJsonObject item = catalog->itemData(index).toJsonObject();
-        if (item.isEmpty()) return;
-        name->setText(item.value("vendor").toString() + " · " + item.value("model").toString());
-        kind->setCurrentText(item.value("kind").toString());
-        url->setText(item.value("url").toString()); model->setText(item.value("model").toString());
-        credentialRef->setText(item.value("credentialRef").toString());
-        const QJsonArray modalities = item.value("modalities").toArray();
-        imageInput->setChecked(modalities.contains("image")); videoInput->setChecked(modalities.contains("video"));
-    });
-    connect(platform, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
-            [platform, catalog, category, url, credentialRef, kind]() {
-        const QString id = platform->currentData().toString();
-        catalog->setEnabled(id == "zhizengzeng"); category->setEnabled(id == "zhizengzeng");
-        if (id == "zhizengzeng") {
-            if (url->text().isEmpty()) url->setText("https://api.zhizengzeng.com/v1");
-            if (credentialRef->text().isEmpty()) credentialRef->setText("zhizengzeng:default");
-        } else if (id == "ollama") {
-            kind->setCurrentText("ollama");
-            if (url->text().isEmpty()) url->setText("http://127.0.0.1:11434");
-        }
-    });
-    fillCatalog();
-    if (createNew) { url->setText("https://api.zhizengzeng.com/v1"); credentialRef->setText("zhizengzeng:default"); }
-    form->addRow("平台", platform); form->addRow("模态筛选", category); form->addRow("预置模型", catalog);
-    form->addRow("连接名称", name); form->addRow("协议", kind); form->addRow("API 基础地址", url); form->addRow("模型 ID", model);
-    form->addRow("输入模态", modalityRow); form->addRow("共享密钥槽", credentialRef);
-    form->addRow("密钥环境变量（可选）", keyEnv); form->addRow("API 密钥（留空则不更改）", key);
-    layout->addLayout(form);
-    auto *persist = new QCheckBox("将新输入的密钥保存到系统凭据库", &dialog); persist->setChecked(true); layout->addWidget(persist);
-    const QString source = existing.isEmpty() ? "未设置" : request("keySource", {{"providerId", existing.value("id")}}).toString();
-    auto *keyInfo = new QLabel("当前密钥来源：" + source + "。相同密钥槽的模型共用一个 API 密钥；密钥不会写入 SQLite。", &dialog);
-    keyInfo->setWordWrap(true); layout->addWidget(keyInfo);
-    auto *clearKey = new QPushButton("清除已保存密钥", &dialog); clearKey->setEnabled(!existing.isEmpty()); layout->addWidget(clearKey);
-    connect(clearKey, &QPushButton::clicked, &dialog, [this, existing, keyInfo]() {
-        if (request("clearProviderKey", {{"providerId", existing.value("id")}}).toBool()) {
-            keyInfo->setText("已清除该连接的系统凭据和本次运行密钥；环境变量如仍存在会继续生效。"); refreshKeyStatus();
-        }
-    });
-    layout->addWidget(new QLabel("保存后自动测试连接；OpenAI 兼容地址可填基础地址或完整 /chat/completions 端点。", &dialog));
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
-    QString savedId = existing.value("id").toString();
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [this, &dialog, &savedId, existing, name, kind, url, model, keyEnv, key, persist, platform, credentialRef, imageInput, videoInput]() {
-        if (model->text().trimmed().isEmpty()) { QMessageBox::warning(&dialog, "缺少模型 ID", "请填写服务商提供的准确模型 ID。"); return; }
-        QJsonArray modalities{"text"};
-        if (imageInput->isChecked()) modalities.append("image");
-        if (videoInput->isChecked()) modalities.append("video");
-        const QJsonObject p{{"id", savedId}, {"name", name->text().trimmed()}, {"kind", kind->currentText()}, {"url", url->text().trimmed()}, {"model", model->text().trimmed()}, {"keyEnv", keyEnv->text().trimmed()}, {"platformId", platform->currentData().toString()}, {"credentialRef", credentialRef->text().trimmed()}, {"modalities", modalities}, {"enabled", existing.value("enabled").toBool(true)}};
-        const QString id = request("saveProvider", {{"provider", p}}).toString();
-        if (id.isEmpty()) { QMessageBox::warning(&dialog, "连接配置无效", backend_.lastError()); return; }
-        savedId = id;
-        if (!key->text().isEmpty() && !request("setProviderKey", {{"providerId", id}, {"key", key->text()}, {"persist", persist->isChecked()}}).toBool()) {
-            QMessageBox::warning(&dialog, "密钥保存失败", backend_.lastError() + "\n连接配置已保存，可取消勾选系统凭据库后重试。"); return;
-        }
-        dialog.accept();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
-    refreshProviders(); providerCombo_->setCurrentIndex(providerCombo_->findData(savedId)); refreshKeyStatus();
-    testSelectedProvider();
-}
-void MainWindow::testSelectedProvider() {
-    const QString id = providerCombo_->currentData().toString();
-    if (id.isEmpty()) { statusBar()->showMessage("请先建立模型连接", 10000); return; }
-    if (request("testProvider", {{"providerId", id}}).toBool()) statusBar()->showMessage("正在测试模型连接…", 20000);
-}
 void MainWindow::editPrompts() {
     QDialog dialog(this); dialog.setWindowTitle("系统提示词与项目规则"); dialog.resize(770, 620);
     auto *layout = new QVBoxLayout(&dialog); auto *tabs = new QTabWidget(&dialog);
@@ -1728,7 +1823,8 @@ void MainWindow::updateAttachmentControls() {
     sendButton_->setEnabled(incompatible.isEmpty() && !providerCombo_->currentData().toString().isEmpty());
     if (!incompatible.isEmpty()) sendButton_->setToolTip("先切换模型或移除不兼容附件");
     else sendButton_->setToolTip(running_ && sessionId_ == activeSessionId_
-                                    ? "立即补充当前任务；下一次模型请求将看到这条指示" : QString());
+                                    ? "立即补充当前任务，下一次模型请求将看到这条指示"
+                                    : providerCombo_->currentIndex()<0 ? "请在能力中心连接模型" : "发送消息  Ctrl+Enter");
 }
 void MainWindow::stageFile(const QString &path) {
     const QFileInfo info(path);
@@ -1771,16 +1867,16 @@ void MainWindow::renderAttachmentStrip() {
     while (auto *item = layout->takeAt(0)) { delete item->widget(); delete item; }
     for (int i = 0; i < stagedAttachments_.size(); ++i) {
         const DraftAttachment attachment = stagedAttachments_.at(i);
-        auto *chip = new QPushButton((supportsAttachmentMime(attachment.mime) ? QString() : QStringLiteral("⚠ "))
-                                     + (attachment.mime.startsWith("image/") || attachment.name.endsWith(".png", Qt::CaseInsensitive)
-                                      ? "▧  " : attachment.name.endsWith(".mp4", Qt::CaseInsensitive) ? "▶  " : "▤  ")
-                                     + attachment.name + "  ×", attachmentStrip_);
+        auto *chip = new QPushButton(attachmentStrip_);
+        chip->setText(" "+chip->fontMetrics().elidedText(attachment.name,Qt::ElideMiddle,125).replace("&","&&")+"   ×");
+        chip->setCursor(Qt::PointingHandCursor); chip->setFixedHeight(54);
         chip->setObjectName("attachmentChip");
         chip->setToolTip("移除附件：" + attachment.name);
         QPixmap image;
         if (!attachment.bytes.isEmpty()) image.loadFromData(attachment.bytes);
-        else if (!attachment.path.isEmpty() && attachment.path.endsWith(".png", Qt::CaseInsensitive)) image.load(attachment.path);
-        if (!image.isNull()) chip->setIcon(QIcon(image.scaled(38, 38, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        else if (!attachment.path.isEmpty() && attachment.mime.startsWith("image/")) image.load(attachment.path);
+        if (!image.isNull()) { chip->setIcon(QIcon(image.scaled(80,80,Qt::KeepAspectRatio,Qt::SmoothTransformation))); chip->setIconSize({40,40}); }
+        else chip->setIcon(WorkbenchIcons::icon("files",chat::accent()));
         connect(chip, &QPushButton::clicked, this, [this, i]() {
             if (i < stagedAttachments_.size()) stagedAttachments_.removeAt(i);
             renderAttachmentStrip();
@@ -1788,10 +1884,12 @@ void MainWindow::renderAttachmentStrip() {
         layout->addWidget(chip);
     }
     layout->addStretch();
-    attachmentStrip_->setVisible(!stagedAttachments_.isEmpty());
+    attachmentScroll_->setVisible(!stagedAttachments_.isEmpty());
+    adjustComposer();
     updateAttachmentControls();
 }
 void MainWindow::sendMessage() {
+    if (!sendButton_->isEnabled()) return;
     const QVector<DraftAttachment> pendingAttachments = stagedAttachments_;
     const QString originalDraftKey = composerSessionKey_;
     const QString entered = composer_->toPlainText().trimmed();
@@ -1921,15 +2019,13 @@ void MainWindow::onEvent(const QString &name, const QJsonObject &data) {
         return;
     }
     if (name == "status" && (data.value("sessionId").toString().isEmpty()
-                              || data.value("sessionId").toString() == sessionId_))
-        statusBar()->showMessage(data.value("text").toString());
+                              || data.value("sessionId").toString() == sessionId_)) {
+        if (running_) modelCallCount_->setToolTip(data.value("text").toString().toHtmlEscaped());
+        else statusBar()->showMessage(data.value("text").toString(),5000);
+    }
     else if (name == "providerTest") {
         const QString message = data.value("message").toString();
         statusBar()->showMessage(message, 20000);
-        if (data.value("providerId").toString() == providerCombo_->currentData().toString()) {
-            if (data.value("success").toBool()) QMessageBox::information(this, "模型连接测试", message);
-            else QMessageBox::warning(this, "模型连接测试失败", message);
-        }
         QTimer::singleShot(0, this, [this]() { refreshKeyStatus(); });
     }
     else if (name == "approval" || name == "question") {

@@ -43,5 +43,4 @@ private:
     QSet<wb::Workbench *> workers_;
     QHash<QString, wb::Workbench *> workersBySession_;
     QHash<QString, wb::Workbench *> workersByTurn_;
-    QHash<QString, QString> temporaryKeys_;
 };

@@ -49,6 +49,9 @@ target_link_libraries(workbench PRIVATE workbench_client)
 add_executable(workbench-desktop apps/desktop/main.cpp apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
     apps/desktop/theme.cpp apps/desktop/theme.hpp
     apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
+    apps/desktop/model_connection_dialog.cpp apps/desktop/model_connection_dialog.hpp
+    apps/desktop/conversation_view.cpp apps/desktop/conversation_view.hpp
+    apps/desktop/workbench_icons.hpp apps/desktop/chat_controls.hpp
     apps/desktop/workflow_designer.cpp apps/desktop/workflow_designer.hpp
     apps/desktop/workflow_canvas.cpp apps/desktop/workflow_canvas.hpp
     apps/desktop/mainwindow.cpp apps/desktop/mainwindow.hpp apps/desktop/workflow_editor.cpp apps/desktop/workflow_editor.hpp)
@@ -118,6 +121,9 @@ if(BUILD_TESTING)
         apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
         apps/desktop/theme.cpp apps/desktop/theme.hpp
         apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
+        apps/desktop/model_connection_dialog.cpp apps/desktop/model_connection_dialog.hpp
+        apps/desktop/conversation_view.cpp apps/desktop/conversation_view.hpp
+        apps/desktop/workbench_icons.hpp apps/desktop/chat_controls.hpp
         apps/desktop/workflow_designer.cpp apps/desktop/workflow_designer.hpp
         apps/desktop/workflow_canvas.cpp apps/desktop/workflow_canvas.hpp
         apps/desktop/mainwindow.cpp apps/desktop/mainwindow.hpp

@@ -129,8 +129,9 @@ wb::Workbench *RpcService::createWorker(QString &error) {
         }
         return id;
     });
-    for (auto it = temporaryKeys_.cbegin(); it != temporaryKeys_.cend(); ++it)
-        worker->setTemporaryKey(it.key(), it.value());
+    // An RPC service and all its workers run on the same event loop. Keep a
+    // single cache by credential slot, even when providers change or disappear.
+    worker->shareTemporaryKeysFrom(workbench_);
     workers_.insert(worker);
     attachWorker(worker);
     return worker;
@@ -508,11 +509,7 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
         if (value.isEmpty()) error = workbench_.lastError();
         else {
             const QString key = p.value("key").toString();
-            if (!key.isEmpty()) {
-                workbench_.setTemporaryKey(value, key);
-                temporaryKeys_.insert(value, key);
-                for (wb::Workbench *worker : workers_) worker->setTemporaryKey(value, key);
-            }
+            if (!key.isEmpty()) workbench_.setTemporaryKey(value, key);
             result = value;
         }
     } else if (method == "setProviderEnabled") {
@@ -526,21 +523,11 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
     } else if (method == "setProviderKey") {
         const bool ok = workbench_.setProviderKey(p.value("providerId").toString(), p.value("key").toString(), p.value("persist").toBool());
         if (!ok) error = workbench_.lastError();
-        else {
-            if (p.value("persist").toBool()) temporaryKeys_.remove(p.value("providerId").toString());
-            else temporaryKeys_.insert(p.value("providerId").toString(), p.value("key").toString());
-            for (wb::Workbench *worker : workers_)
-                worker->setProviderKey(p.value("providerId").toString(), p.value("key").toString(), false);
-            result = true;
-        }
+        else result = true;
     } else if (method == "clearProviderKey") {
         const bool ok = workbench_.clearProviderKey(p.value("providerId").toString());
         if (!ok) error = workbench_.lastError();
-        else {
-            temporaryKeys_.remove(p.value("providerId").toString());
-            for (wb::Workbench *worker : workers_) worker->clearProviderKey(p.value("providerId").toString());
-            result = true;
-        }
+        else result = true;
     } else if (method == "keySource") result = workbench_.keySource(p.value("providerId").toString());
     else if (method == "testProvider") {
         const bool ok = workbench_.testProvider(p.value("providerId").toString());

@@ -539,16 +539,17 @@ QJsonObject Workbench::importAttachment(const QString &sessionId, const QString 
 }
 void Workbench::setTemporaryKey(const QString &id, const QString &key) {
     const Provider p = store_.provider(id);
-    temporaryKeys_[p.credentialRef.isEmpty() ? id : p.credentialRef] = key;
+    if (p.id.isEmpty()) return;
+    temporaryKeys_->insert(p.credentialRef.isEmpty() ? id : p.credentialRef, key);
 }
 bool Workbench::setProviderKey(const QString &id, const QString &key, bool persist) {
     const Provider p = store_.provider(id);
     if (p.id.isEmpty() || key.isEmpty()) { error_ = "模型连接或 API 密钥为空"; return false; }
     const QString ref = p.credentialRef.isEmpty() ? id : p.credentialRef;
     if (persist) {
-        if (!CredentialStore::save(ref, key, &error_)) { temporaryKeys_[ref] = key; return false; }
-        temporaryKeys_.remove(ref);
-    } else temporaryKeys_[ref] = key;
+        if (!CredentialStore::save(ref, key, &error_)) return false;
+        temporaryKeys_->remove(ref);
+    } else temporaryKeys_->insert(ref, key);
     emit changed();
     return true;
 }
@@ -556,9 +557,9 @@ bool Workbench::clearProviderKey(const QString &id) {
     const Provider p = store_.provider(id);
     if (p.id.isEmpty()) { error_ = "模型连接不存在"; return false; }
     const QString ref = p.credentialRef.isEmpty() ? id : p.credentialRef;
-    temporaryKeys_.remove(ref);
     const bool saved = !CredentialStore::load(ref).isEmpty();
     if (saved && !CredentialStore::remove(ref)) { error_ = "系统凭据库未能删除密钥"; return false; }
+    temporaryKeys_->remove(ref);
     emit changed();
     return true;
 }
@@ -566,7 +567,7 @@ QString Workbench::keySource(const QString &id) const {
     const auto p = store_.provider(id);
     if (p.id.isEmpty()) return "missing";
     const QString ref = p.credentialRef.isEmpty() ? id : p.credentialRef;
-    if (!temporaryKeys_.value(ref).isEmpty()) return "session";
+    if (!temporaryKeys_->value(ref).isEmpty()) return "session";
     if (!CredentialStore::load(ref).isEmpty()) return "saved";
     if (!p.keyEnv.isEmpty() && !qEnvironmentVariable(p.keyEnv.toUtf8().constData()).isEmpty()) return "environment";
     return p.kind == "ollama" ? "local" : "missing";
@@ -708,7 +709,7 @@ QString Workbench::listFiles(const QString &projectId) const { return Workspace:
 QString Workbench::readFile(const QString &projectId, const QString &path) const { return Workspace::readFile(store_.project(projectId).path, path); }
 QString Workbench::keyForProvider(const Provider &provider) const {
     const QString ref = provider.credentialRef.isEmpty() ? provider.id : provider.credentialRef;
-    const QString temporary = temporaryKeys_.value(ref);
+    const QString temporary = temporaryKeys_->value(ref);
     if (!temporary.isEmpty()) return temporary;
     const QString saved = CredentialStore::load(ref);
     if (!saved.isEmpty()) return saved;
