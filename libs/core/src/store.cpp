@@ -7,9 +7,12 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QUrl>
 #include <QUuid>
 
 
@@ -267,6 +270,101 @@ QJsonObject Store::saveGeneralFlowRules(const QJsonObject &rules, int expectedRe
     write.prepare("INSERT INTO settings(key,value) VALUES('general_flow_rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     write.addBindValue(QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
     if (!write.exec()) { error_ = write.lastError().text(); db_.rollback(); return {}; }
+    if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
+    return saved;
+}
+QJsonObject Store::capabilityConfig() const {
+    QSqlQuery q(db_);
+    if (!q.exec("SELECT value FROM settings WHERE key='capability_config'")) {
+        error_ = q.lastError().text(); return {};
+    }
+    if (!q.next()) return {{"revision", 0}, {"sources", QJsonArray{}}};
+    const QJsonDocument document = QJsonDocument::fromJson(q.value(0).toByteArray());
+    if (!document.isObject()) { error_ = "能力配置损坏"; return {}; }
+    return document.object();
+}
+QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedRevision) {
+    if (expectedRevision < 0 || !config.value("sources").isArray()) {
+        error_ = "能力配置格式无效"; return {};
+    }
+    const QJsonArray sources = config.value("sources").toArray();
+    if (sources.size() > 64) { error_ = "最多配置 64 个资料源"; return {}; }
+    QSet<QString> ids;
+    const QRegularExpression identifier("^[a-z][a-z0-9_-]{0,63}$");
+    const QSet<QString> kinds{"web_search", "knowledge_http", "vector_http", "database_sqlite", "crawler", "download", "mcp_stdio", "skills", "git"};
+    QJsonArray sanitized;
+    for (const QJsonValue &value : sources) {
+        if (!value.isObject()) { error_ = "资料源格式无效"; return {}; }
+        const QJsonObject source = value.toObject();
+        const QString id = source.value("id").toString();
+        const QString kind = source.value("kind").toString();
+        if (!identifier.match(id).hasMatch() || ids.contains(id) || !kinds.contains(kind)
+            || !source.value("name").isString() || source.value("name").toString().trimmed().isEmpty()
+            || source.value("name").toString().size() > 100
+            || !source.value("enabled").isBool()) {
+            error_ = "资料源 ID、类型、名称或启用状态无效"; return {};
+        }
+        ids.insert(id);
+        if (kind == "web_search" || kind == "knowledge_http" || kind == "vector_http") {
+            const QUrl endpoint(source.value("url").toString());
+            if (!endpoint.isValid() || endpoint.host().isEmpty()
+                || (endpoint.scheme() != "https" && !(endpoint.scheme() == "http"
+                    && (endpoint.host() == "localhost" || endpoint.host() == "127.0.0.1"
+                        || endpoint.host() == "::1")))) {
+                error_ = "HTTP 资料源须提供 HTTPS 地址"; return {};
+            }
+            const QString keyEnv = source.value("keyEnv").toString();
+            if (!keyEnv.isEmpty() && !QRegularExpression("^[A-Za-z_][A-Za-z_0-9]{0,99}$").match(keyEnv).hasMatch()) {
+                error_ = "密钥环境变量名无效"; return {};
+            }
+            const QString method = source.value("method").toString("GET");
+            if (method != "GET" && method != "POST") { error_ = "HTTP 资料源方法须为 GET 或 POST"; return {}; }
+            const QString queryParam = source.value("queryParam").toString("q");
+            if (!QRegularExpression("^[A-Za-z_][A-Za-z_0-9]{0,63}$").match(queryParam).hasMatch()) {
+                error_ = "资料源查询字段名无效"; return {};
+            }
+        }
+        if (kind == "crawler" || kind == "download") {
+            const QJsonArray hosts = source.value("hosts").toArray();
+            if (hosts.isEmpty() || hosts.size() > 32) { error_ = "网页或下载源须配置允许的主机"; return {}; }
+            for (const QJsonValue &host : hosts)
+                if (!host.isString() || host.toString().size() > 253 || host.toString().isEmpty()
+                    || !QRegularExpression("^[A-Za-z0-9.-]+$").match(host.toString()).hasMatch()) {
+                    error_ = "允许的主机名无效"; return {};
+                }
+        }
+        if (kind == "database_sqlite" && source.value("path").toString().trimmed().isEmpty()) {
+            error_ = "SQLite 资料源缺少数据库路径"; return {};
+        }
+        if (kind == "mcp_stdio" && (source.value("path").toString().trimmed().isEmpty()
+            || source.value("toolName").toString().trimmed().isEmpty()
+            || source.value("toolName").toString().size() > 100
+            || (source.contains("arguments") && !source.value("arguments").isArray()))) {
+            error_ = "MCP 服务须配置程序路径和工具名称"; return {};
+        }
+        if (kind == "mcp_stdio" && !source.value("readOnly").isBool()) {
+            error_ = "MCP 工具必须明确配置是否只读"; return {};
+        }
+        QJsonObject safe{{"id", id}, {"kind", kind}, {"name", source.value("name")},
+                         {"enabled", source.value("enabled")}};
+        for (const QString &key : {"url", "path", "toolName", "queryParam", "keyEnv", "method"})
+            if (source.value(key).isString()) safe.insert(key, source.value(key));
+        if (source.value("hosts").isArray()) safe.insert("hosts", source.value("hosts"));
+        if (source.value("arguments").isArray()) safe.insert("arguments", source.value("arguments"));
+        if (source.value("readOnly").isBool()) safe.insert("readOnly", source.value("readOnly"));
+        sanitized.append(safe);
+    }
+    if (!db_.transaction()) { error_ = db_.lastError().text(); return {}; }
+    const QJsonObject current = capabilityConfig();
+    if (current.isEmpty() || current.value("revision").toInt(-1) != expectedRevision) {
+        error_ = current.isEmpty() ? error_ : QStringLiteral("能力配置已在其他窗口修改，请刷新");
+        db_.rollback(); return {};
+    }
+    QJsonObject saved{{"revision", expectedRevision + 1}, {"sources", sanitized}};
+    QSqlQuery q(db_);
+    q.prepare("INSERT INTO settings(key,value) VALUES('capability_config',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    q.addBindValue(QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
+    if (!q.exec()) { error_ = q.lastError().text(); db_.rollback(); return {}; }
     if (!db_.commit()) { error_ = db_.lastError().text(); db_.rollback(); return {}; }
     return saved;
 }

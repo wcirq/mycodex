@@ -2,6 +2,7 @@
 #include "theme.hpp"
 #include "workflow_editor.hpp"
 #include "backend_client.hpp"
+#include "capability_dialog.hpp"
 
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -26,7 +27,7 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bo
     auto *heading = new QLabel(QStringLiteral("通用执行流程"), this);
     heading->setStyleSheet("font-size:20px;font-weight:700;");
     layout->addWidget(heading);
-    auto *note = new QLabel(QStringLiteral("这里展示所有项目共用的执行阶段、分支与循环。可编辑节点规则；阶段连线目前由后端固定执行。智能体执行链可另行配置，保存后影响后续新回合。"), this);
+    auto *note = new QLabel(QStringLiteral("这里展示所有项目共用的执行阶段、分支与循环。节点规则和资料源可配置；智能体执行链可另行配置。保存后影响后续新回合。"), this);
     note->setWordWrap(true);
     layout->addWidget(note);
     scene_ = new QGraphicsScene(this);
@@ -50,17 +51,25 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bo
     auto *zoomOut = new QPushButton(QStringLiteral("缩小"), this);
     auto *zoomIn = new QPushButton(QStringLiteral("放大"), this);
     auto *edit = new QPushButton(embedded ? QStringLiteral("配置智能体执行链 →")
-                                         : QStringLiteral("编辑通用智能体工作流"), this);
+                                         : QStringLiteral("配置智能体执行链"), this);
     edit->setObjectName("editGeneralAgentWorkflowButton");
     auto *saveRule = new QPushButton(QStringLiteral("保存当前节点规则"), this);
     saveRule->setObjectName("saveGeneralFlowRuleButton");
+    auto *sources = new QPushButton(QStringLiteral("配置资料源与工具"), this);
+    sources->setObjectName("configureCapabilitiesButton");
     auto *close = new QPushButton(QStringLiteral("关闭"), this);
-    row->addWidget(zoomOut); row->addWidget(zoomIn); row->addWidget(saveRule); row->addWidget(edit); row->addStretch();
+    row->addWidget(zoomOut); row->addWidget(zoomIn); row->addWidget(saveRule); row->addWidget(sources); row->addWidget(edit); row->addStretch();
     if (!embedded) row->addWidget(close);
     layout->addLayout(row);
     connect(zoomOut, &QPushButton::clicked, view_, [this]() { view_->scale(0.8, 0.8); });
     connect(zoomIn, &QPushButton::clicked, view_, [this]() { view_->scale(1.25, 1.25); });
     connect(close, &QPushButton::clicked, this, &QDialog::close);
+    connect(sources, &QPushButton::clicked, this, [this]() {
+        CapabilityDialog dialog(backend_, this);
+        dialog.exec();
+        const QJsonObject reply = backend_.call("getExecutionFlow");
+        if (reply.value("ok").toBool()) { definition_ = reply.value("result").toObject(); draw(ThemeManager::instance().dark()); }
+    });
     connect(edit, &QPushButton::clicked, this, [this, embedded]() {
         if (embedded) { emit editAgentChainRequested(); return; }
         auto *editor = new WorkflowEditor(backend_, {}, {}, {}, this);
@@ -68,7 +77,7 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bo
         editor->raise();
     });
     connect(saveRule, &QPushButton::clicked, this, [this]() {
-        if (selectedNodeId_.isEmpty()) return;
+        if (selectedNodeId_.isEmpty() || selectedNodeId_.startsWith("source_")) return;
         QJsonObject updated = rules_;
         updated.insert(selectedNodeId_, ruleEdit_->toPlainText().trimmed());
         const QJsonObject reply = backend_.call("saveGeneralFlowRules", {{"rules", updated}, {"expectedRevision", revision_}});
@@ -88,7 +97,7 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bo
             if (descriptions_.contains(key)) {
                 selectedNodeId_ = key;
                 detail_->setText(descriptions_.value(key));
-                ruleEdit_->setEnabled(true);
+                ruleEdit_->setEnabled(!key.startsWith("source_"));
                 ruleEdit_->setPlainText(descriptions_.value(key));
                 return;
             }
@@ -134,6 +143,13 @@ void GeneralFlowDialog::draw(bool dark) {
     descriptions_.insert("judge", QStringLiteral("目标完成则结束。失败但存在合理的新办法则调整后再试；重复同一失败或办法用尽时结束并解释。用户可随时中断。"));
     descriptions_.insert("finish", QStringLiteral("给出最终结果、实际尝试、验证结果、剩余阻碍和建议。成功、合理办法用尽、用户中断或不可恢复错误都可结束一轮。"));
     descriptions_.insert("retry", QStringLiteral("根据上一轮错误更改方案，例如确认网络、代理或本地资源；不能原样无限重复。随后回到调查或模型决策。"));
+    for (const QJsonValue &value : definition_.value("capabilities").toObject().value("sources").toArray()) {
+        const QJsonObject source = value.toObject();
+        if (source.value("enabled").toBool())
+            descriptions_.insert("source_" + source.value("id").toString(),
+                QStringLiteral("已启用能力：%1（%2）。由模型按任务选择，后端负责验证和执行；点击“配置资料源与工具”可调整。")
+                    .arg(source.value("name").toString(), source.value("kind").toString()));
+    }
     for (auto it = rules_.begin(); it != rules_.end(); ++it)
         if (it.value().isString() && !it.value().toString().isEmpty()) descriptions_.insert(it.key(), it.value().toString());
     auto addNode = [&](const QJsonObject &node) {
@@ -179,8 +195,8 @@ void GeneralFlowDialog::draw(bool dark) {
         line({sx + 185, sy + 42}, {tx, ty + 42}, connection.value("label").toString());
     }
     for (const QJsonValue &value : nodes) addNode(value.toObject());
-    scene_->setSceneRect(10, 10, 1770, 625);
+    scene_->setSceneRect(scene_->itemsBoundingRect().adjusted(-30, -30, 100, 80));
     selectedNodeId_.clear();
     ruleEdit_->clear(); ruleEdit_->setEnabled(false);
-    detail_->setText(QStringLiteral("点击节点编辑全局规则。智能体执行链在同一编辑器的另一页配置；阶段连线目前由后端固定执行。"));
+    detail_->setText(QStringLiteral("点击阶段节点编辑全局规则；资料源节点在“配置资料源与工具”中调整。智能体执行链可单独配置。"));
 }

@@ -46,6 +46,8 @@ public:
     QJsonObject saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision);
     QJsonObject generalFlowRules() const;
     QJsonObject saveGeneralFlowRules(const QJsonObject &rules, int expectedRevision);
+    QJsonObject capabilityConfig() const;
+    QJsonObject saveCapabilityConfig(const QJsonObject &config, int expectedRevision);
 
     QVector<Session> sessions(const QString &projectId) const;
     Session session(const QString &id) const;
@@ -155,6 +157,7 @@ private:
     void releaseFileReservation();
     void releaseCommandReservation();
     QString executeReadTool(const ToolCall &call) const;
+    void executeConfiguredSource(const ToolCall &call, const QJsonObject &source);
     QString keyForProvider(const Provider &provider) const;
     QString currentKey() const;
 
@@ -166,6 +169,8 @@ private:
     void *processJob_ = nullptr;
 #endif
     QNetworkReply *reply_ = nullptr;
+    QNetworkReply *sourceReply_ = nullptr;
+    QProcess *sourceProcess_ = nullptr;
     QNetworkReply *probeReply_ = nullptr;
     std::unique_ptr<ModelStream> stream_;
     QString dataDirectory_;
@@ -179,6 +184,8 @@ private:
     QString activeSystemPrompt_;
     Provider activeProvider_;
     QJsonObject activeWorkflow_;
+    QJsonObject activeCapabilityConfig_;
+    QJsonArray activeExtraTools_;
     QVector<QJsonObject> activeAgents_;
     QVector<Provider> activeAgentProviders_;
     int activeAgentIndex_ = -1;
@@ -207,6 +214,7 @@ private:
     bool processTimedOut_ = false;
     QString assistantEmittedText_;
     bool busy_ = false;
+    bool activeRouteRecorded_ = false;
     int steps_ = 0;
     int modelCallBudget_ = 40;
     QString activeScheduleRunId_;

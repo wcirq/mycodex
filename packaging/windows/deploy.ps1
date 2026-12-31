@@ -87,6 +87,7 @@ foreach ($required in @("Qt6Core.dll", "Qt6Network.dll", "Qt6Sql.dll", "Qt6Widge
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/licensing-and-deployment.md") -Destination (Join-Path $packagePath "QT-LICENSE-NOTES.md") -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/prompts-and-api.md") -Destination (Join-Path $packagePath "API-AND-PROMPTS.md") -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/workflow-visualization.md") -Destination (Join-Path $packagePath "WORKFLOW-VISUALIZATION.md") -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot "docs/capabilities-and-execution-flow.md") -Destination (Join-Path $packagePath "CAPABILITIES-AND-FLOW.md") -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/runtime-layout.md") -Destination (Join-Path $packagePath "RUNTIME-TOOLS.md") -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/background-jobs.md") -Destination (Join-Path $packagePath "BACKGROUND-JOBS.md") -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "docs/zhizengzeng-and-attachments.md") -Destination (Join-Path $packagePath "MODELS-AND-ATTACHMENTS.md") -Force

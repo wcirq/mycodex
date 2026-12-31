@@ -92,7 +92,7 @@ QJsonArray canonicalHistory(const QVector<Message> &messages) {
 }
 
 ModelRequest Gateway::build(const Provider &p, const QString &system, const QVector<Message> &messages,
-                            const QString &key, bool includeTools, bool stream) {
+                            const QString &key, bool includeTools, bool stream, const QJsonArray &extraTools) {
     ModelRequest r;
     QUrl endpoint(p.url);
     QString path = endpoint.path();
@@ -151,7 +151,16 @@ ModelRequest Gateway::build(const Provider &p, const QString &system, const QVec
         }
         flush();
         r.body = {{"model", p.model}, {"max_tokens", 4096}, {"system", system}, {"messages", native}, {"stream", stream}};
-        if (includeTools) r.body.insert("tools", tools(p.kind));
+        if (includeTools) {
+            QJsonArray available = tools(p.kind);
+            for (const QJsonValue &value : extraTools) {
+                const QJsonObject item = value.toObject();
+                available.append(QJsonObject{{"name", item.value("name")},
+                                             {"description", item.value("description")},
+                                             {"input_schema", item.value("parameters")}});
+            }
+            r.body.insert("tools", available);
+        }
     } else {
         QJsonArray native;
         native.append(QJsonObject{{"role", "system"}, {"content", system}});
@@ -197,7 +206,12 @@ ModelRequest Gateway::build(const Provider &p, const QString &system, const QVec
         r.body = {{"model", p.model}, {"messages", native}, {"stream", stream}};
         if (stream && p.kind == "openai" && endpoint.host().compare("api.openai.com", Qt::CaseInsensitive) == 0)
             r.body.insert("stream_options", QJsonObject{{"include_usage", true}});
-        if (includeTools) r.body.insert("tools", tools(p.kind));
+        if (includeTools) {
+            QJsonArray available = tools(p.kind);
+            for (const QJsonValue &value : extraTools)
+                available.append(QJsonObject{{"type", "function"}, {"function", value.toObject()}});
+            r.body.insert("tools", available);
+        }
         if (!key.isEmpty()) r.headers.insert("Authorization", "Bearer " + key.toUtf8());
     }
     return r;

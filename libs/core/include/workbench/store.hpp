@@ -45,6 +45,8 @@ public:
     QJsonObject saveGlobalWorkflow(const QJsonObject &definition, int expectedRevision);
     QJsonObject generalFlowRules() const;
     QJsonObject saveGeneralFlowRules(const QJsonObject &rules, int expectedRevision);
+    QJsonObject capabilityConfig() const;
+    QJsonObject saveCapabilityConfig(const QJsonObject &config, int expectedRevision);
     QVector<Session> sessions(const QString &projectId) const;
     Session session(const QString &id) const;
     QString addSession(const QString &projectId, const QString &title, const QString &providerId);

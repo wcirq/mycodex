@@ -301,6 +301,18 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
     } else if (method == "getGeneralFlowRules") {
         const QJsonObject value = workbench_.generalFlowRules();
         if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+    } else if (method == "getCapabilityConfig") {
+        const QJsonObject value = workbench_.capabilityConfig();
+        if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+    } else if (method == "saveCapabilityConfig") {
+        const QJsonValue revision = p.value("expectedRevision");
+        if (!revision.isDouble() || revision.toInteger(-1) < 0
+            || revision.toInteger(-1) > std::numeric_limits<int>::max()
+            || !p.value("config").isObject()) error = "能力配置参数无效";
+        else {
+            const QJsonObject value = workbench_.saveCapabilityConfig(p.value("config").toObject(), int(revision.toInteger()));
+            if (value.isEmpty()) error = workbench_.lastError(); else result = value;
+        }
     } else if (method == "saveGeneralFlowRules") {
         const QJsonValue revision = p.value("expectedRevision");
         if (!revision.isDouble() || revision.toInteger(-1) < 0

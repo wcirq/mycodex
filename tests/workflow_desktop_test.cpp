@@ -33,6 +33,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTableWidget>
 #include <QThread>
 #include <QTextBrowser>
 #include <QTreeWidget>
@@ -361,7 +362,7 @@ int main(int argc, char **argv) {
     const QJsonObject executionFlow = backend.call("getExecutionFlow").value("result").toObject();
     check(executionFlow.value("schemaVersion").toInt() == 1
               && executionFlow.value("nodes").toArray().size() == 11
-              && executionFlow.value("edges").toArray().size() == 13,
+              && executionFlow.value("edges").toArray().size() == 15,
           "desktop graph is supplied by backend execution-flow definition");
     generalFlowButton->click();
     app.processEvents();
@@ -382,6 +383,17 @@ int main(int argc, char **argv) {
     check(backend.call("getGeneralFlowRules").value("result").toObject().value("rules")
                   .toObject().value("judge").toString().contains(QStringLiteral("测试通用结束条件")),
           "general workflow node rule is persisted globally");
+    auto *configureCapabilities = generalFlow->findChild<QPushButton *>("configureCapabilitiesButton");
+    check(configureCapabilities, "global workflow exposes source configuration");
+    bool sawCapabilityDialog = false;
+    QTimer::singleShot(0, &window, [&]() {
+        auto *dialog = generalFlow->findChild<QDialog *>("capabilityDialog");
+        sawCapabilityDialog = dialog && dialog->findChild<QTableWidget *>("capabilityTable")
+            && dialog->findChild<QPushButton *>("saveCapabilityButton");
+        if (dialog) dialog->close();
+    });
+    configureCapabilities->click();
+    check(sawCapabilityDialog, "source editor opens from global workflow");
     generalFlow->close();
     auto *themeSystem = window.findChild<QAction *>("themeSystemAction");
     auto *themeDark = window.findChild<QAction *>("themeDarkAction");

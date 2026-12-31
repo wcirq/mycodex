@@ -28,7 +28,8 @@ struct ModelResponse {
 class Gateway final {
 public:
     static ModelRequest build(const Provider &provider, const QString &system, const QVector<Message> &history,
-                              const QString &key, bool includeTools = true, bool stream = false);
+                              const QString &key, bool includeTools = true, bool stream = false,
+                              const QJsonArray &extraTools = {});
     static ModelResponse parse(const Provider &provider, const QByteArray &bytes);
     static QString describeFailure(int status, const QString &networkError, const QByteArray &body);
 };

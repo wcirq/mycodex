@@ -237,7 +237,7 @@ void Fullscreen::submit() {
     if (value.isEmpty()) { dirty_ = true; return; }
     if (value == "/quit" || value == "/exit") { loop_.quit(); return; }
     if (value == "/help") {
-        status_ = QStringLiteral("Tab 导航；Ctrl+N 新会话；/project 路径；/models；/model ID；/stop；/approval on|off|all；/quit");
+        status_ = QStringLiteral("Tab 导航；Ctrl+N 新会话；/project 路径；/models；/model ID；/capabilities；/flow；/stop；/approval on|off|all；/quit");
     } else if (value.startsWith("/project ")) {
         const auto reply = client_.call("addProject", {{"path", value.mid(9).trimmed()}});
         status_ = reply.value("ok").toBool() ? QStringLiteral("项目已加入") : reply.value("error").toString();
@@ -254,7 +254,32 @@ void Fullscreen::submit() {
         status_ = models.isEmpty() ? QStringLiteral("尚无模型连接；可用命令式 CLI 或桌面设置新增")
                                    : QStringLiteral("输入 /model <连接 ID> 切换");
     }
-    else if (value.startsWith("/model ")) {
+    else if (value == "/capabilities") {
+        const auto reply = client_.call("getCapabilityConfig");
+        if (!reply.value("ok").toBool()) status_ = reply.value("error").toString();
+        else {
+            const QJsonObject config = reply.value("result").toObject();
+            conversation_ << QStringLiteral("已配置能力（版本 %1）：").arg(config.value("revision").toInt());
+            for (const QJsonValue &entry : config.value("sources").toArray()) {
+                const QJsonObject source = entry.toObject();
+                conversation_ << QStringLiteral("  %1 · %2 · %3")
+                                     .arg(source.value("enabled").toBool() ? QStringLiteral("启用") : QStringLiteral("停用"),
+                                          source.value("name").toString(), source.value("kind").toString());
+            }
+            status_ = QStringLiteral("用桌面端或 CLI capabilities show/save 配置");
+        }
+    } else if (value == "/flow") {
+        const auto reply = client_.call("getExecutionFlow", {{"projectId", projectId_}});
+        if (!reply.value("ok").toBool()) status_ = reply.value("error").toString();
+        else {
+            conversation_ << QStringLiteral("通用执行流程：");
+            for (const QJsonValue &entry : reply.value("result").toObject().value("nodes").toArray()) {
+                const QJsonObject node = entry.toObject();
+                conversation_ << QStringLiteral("  %1 · %2").arg(node.value("title").toString(), node.value("subtitle").toString());
+            }
+            status_ = QStringLiteral("流程规则与能力配置影响之后的新回合");
+        }
+    } else if (value.startsWith("/model ")) {
         providerId_ = value.mid(7).trimmed(); status_ = QStringLiteral("当前模型连接：") + providerId_;
     } else if (value == "/stop") {
         const auto reply = client_.call("interrupt", {{"turnId", turnId_}});

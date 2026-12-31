@@ -31,6 +31,9 @@ void printHelp(QTextStream &out) {
         << "  workbench project delete <project-id>\n"
         << "  workbench workflow show <global|project-id>\n"
         << "  workbench workflow save <global|project-id> <json-file>\n"
+        << "  workbench capabilities show\n"
+        << "  workbench capabilities save <json-file>\n"
+        << "  workbench execution-flow show [project-id]\n"
         << "  workbench sessions <project-id>\n"
         << "  workbench session new <project-id> [title]\n"
         << "  workbench session rename <session-id> <title>\n"
@@ -162,6 +165,35 @@ int main(int argc, char **argv) {
             if (!ok) return 1;
             out << "工作流已保存，版本 " << saved.value("revision").toInt() << "\n";
         } else { printHelp(out); return 2; }
+    } else if (command == "capabilities" && !args.isEmpty()) {
+        const QString action = args.takeFirst();
+        if (action == "show" && args.isEmpty()) {
+            const QJsonObject config = request(client, out, "getCapabilityConfig", {}, &ok).toObject();
+            if (!ok) return 1;
+            out << QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Indented));
+        } else if (action == "save" && args.size() == 1) {
+            QFile file(args.first());
+            if (!file.open(QIODevice::ReadOnly)) { out << "无法读取能力配置文件: " << file.errorString() << "\n"; return 1; }
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+            if (!document.isObject() || parseError.error != QJsonParseError::NoError) {
+                out << "能力配置 JSON 无效: " << parseError.errorString() << "\n"; return 2;
+            }
+            const QJsonObject config = document.object();
+            const int revision = config.value("revision").toInt(-1);
+            if (revision < 0) { out << "能力配置文件缺少有效 revision；先运行 capabilities show\n"; return 2; }
+            const QJsonObject saved = request(client, out, "saveCapabilityConfig",
+                {{"config", config}, {"expectedRevision", revision}}, &ok).toObject();
+            if (!ok) return 1;
+            out << "能力配置已保存，版本 " << saved.value("revision").toInt() << "\n";
+        } else { printHelp(out); return 2; }
+    } else if (command == "execution-flow" && !args.isEmpty()) {
+        const QString action = args.takeFirst();
+        if (action != "show" || args.size() > 1) { printHelp(out); return 2; }
+        const QJsonObject flow = request(client, out, "getExecutionFlow",
+            args.isEmpty() ? QJsonObject{} : QJsonObject{{"projectId", args.first()}}, &ok).toObject();
+        if (!ok) return 1;
+        out << QString::fromUtf8(QJsonDocument(flow).toJson(QJsonDocument::Indented));
     } else if (command == "sessions" && !args.isEmpty()) {
         const QJsonArray values = request(client, out, "sessions", {{"projectId", args.first()}}, &ok).toArray();
         if (!ok) return 1;

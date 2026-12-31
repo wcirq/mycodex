@@ -53,10 +53,12 @@ QJsonObject defaultExecutionFlow() {
     const QJsonArray edges{
         QJsonObject{{"from", "start"}, {"to", "route"}},
         QJsonObject{{"from", "route"}, {"to", "inspect"}},
+        QJsonObject{{"from", "route"}, {"to", "model"}, {"label", QStringLiteral("简单问答")}},
         QJsonObject{{"from", "route"}, {"to", "ask"}, {"label", QStringLiteral("需澄清")}},
         QJsonObject{{"from", "ask"}, {"to", "model"}, {"label", QStringLiteral("已回答")}},
         QJsonObject{{"from", "inspect"}, {"to", "model"}},
         QJsonObject{{"from", "model"}, {"to", "tool"}},
+        QJsonObject{{"from", "model"}, {"to", "judge"}, {"label", QStringLiteral("直接回答")}},
         QJsonObject{{"from", "tool"}, {"to", "execute"}, {"label", QStringLiteral("无需审批")}},
         QJsonObject{{"from", "tool"}, {"to", "approval"}, {"label", QStringLiteral("需确认")}},
         QJsonObject{{"from", "approval"}, {"to", "judge"}, {"label", QStringLiteral("批准/拒绝")}},

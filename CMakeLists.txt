@@ -45,6 +45,7 @@ target_link_libraries(workbench PRIVATE workbench_client)
 
 add_executable(workbench-desktop apps/desktop/main.cpp apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
     apps/desktop/theme.cpp apps/desktop/theme.hpp
+    apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
     apps/desktop/general_flow_dialog.cpp apps/desktop/general_flow_dialog.hpp
     apps/desktop/mainwindow.cpp apps/desktop/mainwindow.hpp apps/desktop/workflow_editor.cpp apps/desktop/workflow_editor.hpp)
 target_link_libraries(workbench-desktop PRIVATE workbench_client Qt6::Widgets)
@@ -96,6 +97,9 @@ if(BUILD_TESTING)
     add_executable(workbench-workflow-runtime-test tests/workflow_runtime_test.cpp)
     target_link_libraries(workbench-workflow-runtime-test PRIVATE workbench_core)
     add_test(NAME workbench-workflow-runtime COMMAND workbench-workflow-runtime-test)
+    add_executable(workbench-capability-flow-test tests/capability_flow_test.cpp)
+    target_link_libraries(workbench-capability-flow-test PRIVATE workbench_core)
+    add_test(NAME workbench-capability-flow COMMAND workbench-capability-flow-test)
     add_executable(workbench-file-write-conflict-test tests/file_write_conflict_test.cpp)
     target_link_libraries(workbench-file-write-conflict-test PRIVATE workbench_core)
     add_test(NAME workbench-file-write-conflict COMMAND workbench-file-write-conflict-test)
@@ -103,6 +107,7 @@ if(BUILD_TESTING)
         tests/workflow_desktop_test.cpp
         apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
         apps/desktop/theme.cpp apps/desktop/theme.hpp
+        apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
         apps/desktop/general_flow_dialog.cpp apps/desktop/general_flow_dialog.hpp
         apps/desktop/mainwindow.cpp apps/desktop/mainwindow.hpp
         apps/desktop/workflow_editor.cpp apps/desktop/workflow_editor.hpp)
