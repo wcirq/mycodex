@@ -1,4 +1,5 @@
 #include "workflow_editor.hpp"
+#include "general_flow_dialog.hpp"
 #include "theme.hpp"
 
 #include <QCheckBox>
@@ -287,7 +288,21 @@ WorkflowEditor::WorkflowEditor(BackendClient &backend, QString projectId, QStrin
     resize(1360, 830); setMinimumSize(900, 620);
     setAttribute(Qt::WA_DeleteOnClose);
 
-    auto *root = new QVBoxLayout(this); root->setContentsMargins(15, 13, 15, 15); root->setSpacing(10);
+    auto *outer = new QVBoxLayout(this); outer->setContentsMargins(0, 0, 0, 0);
+    auto *content = new QWidget(this);
+    auto *root = new QVBoxLayout(content); root->setContentsMargins(15, 13, 15, 15); root->setSpacing(10);
+    if (projectId_.isEmpty()) {
+        auto *tabs = new QTabWidget(this);
+        tabs->setObjectName("globalWorkflowTabs");
+        auto *general = new GeneralFlowDialog(backend_, tabs, true);
+        tabs->addTab(general, QStringLiteral("执行阶段与分支"));
+        tabs->addTab(content, QStringLiteral("智能体执行链"));
+        connect(general, &GeneralFlowDialog::editAgentChainRequested, tabs,
+                [tabs]() { tabs->setCurrentIndex(1); });
+        outer->addWidget(tabs);
+    } else {
+        outer->addWidget(content);
+    }
     auto *top = new QHBoxLayout;
     auto *title = new QLabel(QStringLiteral("智能体流程"), this);
     title->setStyleSheet("font-size:19px;font-weight:700;"); top->addWidget(title);

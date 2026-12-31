@@ -14,7 +14,9 @@ class BackendClient;
 class GeneralFlowDialog final : public QDialog {
     Q_OBJECT
 public:
-    explicit GeneralFlowDialog(BackendClient &backend, QWidget *parent = nullptr);
+    explicit GeneralFlowDialog(BackendClient &backend, QWidget *parent = nullptr, bool embedded = false);
+signals:
+    void editAgentChainRequested();
 private:
     void draw(bool dark);
     QGraphicsScene *scene_ = nullptr;

@@ -15,7 +15,9 @@
 #include <QMessageBox>
 #include <QVBoxLayout>
 
-GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent) : QDialog(parent), backend_(backend) {
+GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent, bool embedded)
+    : QDialog(parent), backend_(backend) {
+    if (embedded) setWindowFlags(Qt::Widget);
     setObjectName("generalFlowDialog");
     setWindowTitle(QStringLiteral("通用执行流程 · 所有项目通用"));
     resize(1200, 720);
@@ -23,7 +25,7 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent) : 
     auto *heading = new QLabel(QStringLiteral("通用执行流程"), this);
     heading->setStyleSheet("font-size:20px;font-weight:700;");
     layout->addWidget(heading);
-    auto *note = new QLabel(QStringLiteral("展示收到任务后可能经过的分支与循环；不对应具体对话。编辑通用智能体工作流后，所有项目的新回合使用新配置，历史流程图保持只读。"), this);
+    auto *note = new QLabel(QStringLiteral("这里展示所有项目共用的执行阶段、分支与循环。可编辑节点规则；阶段连线目前由后端固定执行。智能体执行链可另行配置，保存后影响后续新回合。"), this);
     note->setWordWrap(true);
     layout->addWidget(note);
     scene_ = new QGraphicsScene(this);
@@ -46,16 +48,20 @@ GeneralFlowDialog::GeneralFlowDialog(BackendClient &backend, QWidget *parent) : 
     auto *row = new QHBoxLayout;
     auto *zoomOut = new QPushButton(QStringLiteral("缩小"), this);
     auto *zoomIn = new QPushButton(QStringLiteral("放大"), this);
-    auto *edit = new QPushButton(QStringLiteral("编辑通用智能体工作流"), this);
+    auto *edit = new QPushButton(embedded ? QStringLiteral("配置智能体执行链 →")
+                                         : QStringLiteral("编辑通用智能体工作流"), this);
+    edit->setObjectName("editGeneralAgentWorkflowButton");
     auto *saveRule = new QPushButton(QStringLiteral("保存当前节点规则"), this);
     saveRule->setObjectName("saveGeneralFlowRuleButton");
     auto *close = new QPushButton(QStringLiteral("关闭"), this);
-    row->addWidget(zoomOut); row->addWidget(zoomIn); row->addWidget(saveRule); row->addWidget(edit); row->addStretch(); row->addWidget(close);
+    row->addWidget(zoomOut); row->addWidget(zoomIn); row->addWidget(saveRule); row->addWidget(edit); row->addStretch();
+    if (!embedded) row->addWidget(close);
     layout->addLayout(row);
     connect(zoomOut, &QPushButton::clicked, view_, [this]() { view_->scale(0.8, 0.8); });
     connect(zoomIn, &QPushButton::clicked, view_, [this]() { view_->scale(1.25, 1.25); });
     connect(close, &QPushButton::clicked, this, &QDialog::close);
-    connect(edit, &QPushButton::clicked, this, [this]() {
+    connect(edit, &QPushButton::clicked, this, [this, embedded]() {
+        if (embedded) { emit editAgentChainRequested(); return; }
         auto *editor = new WorkflowEditor(backend_, {}, {}, {}, this);
         editor->show();
         editor->raise();
@@ -180,5 +186,5 @@ void GeneralFlowDialog::draw(bool dark) {
     scene_->setSceneRect(10, 10, 1770, 625);
     selectedNodeId_.clear();
     ruleEdit_->clear(); ruleEdit_->setEnabled(false);
-    detail_->setText(QStringLiteral("点击节点编辑全局规则。图中的节点与连线展示后端处理阶段；智能体执行链可通过「编辑通用智能体工作流」配置。"));
+    detail_->setText(QStringLiteral("点击节点编辑全局规则。智能体执行链在同一编辑器的另一页配置；阶段连线目前由后端固定执行。"));
 }

@@ -815,6 +815,15 @@ int main(int argc, char **argv) {
     auto *templateEditor = new WorkflowEditor(backend, {}, {}, {}, &window);
     templateEditor->show(); app.processEvents();
     check(templateEditor->isVisible(), "global workflow editor opened");
+    auto *globalTabs = templateEditor->findChild<QTabWidget *>("globalWorkflowTabs");
+    auto *globalMap = templateEditor->findChild<QGraphicsView *>("generalFlowCanvas");
+    check(globalTabs && globalTabs->currentIndex() == 0 && globalMap
+              && globalMap->scene()->items().size() >= 11,
+          "global editor opens on complete execution map rather than only three chain nodes");
+    auto *chainEntry = templateEditor->findChild<QPushButton *>("editGeneralAgentWorkflowButton");
+    check(chainEntry && chainEntry->isVisible(), "execution map links to agent chain configuration");
+    chainEntry->click(); app.processEvents();
+    check(globalTabs->currentIndex() == 1, "agent chain configuration opens in the same editor");
     auto *templateCanvas = templateEditor->findChild<QGraphicsView *>("workflowCanvas");
     auto *templateButton = templateEditor->findChild<QPushButton *>("threeAgentTemplateButton");
     auto *templateSave = templateEditor->findChild<QPushButton *>("saveWorkflowButton");
