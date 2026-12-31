@@ -83,6 +83,8 @@ public:
     QVector<Provider> providers() const;
     Provider provider(const QString &id) const;
     QString saveProvider(Provider value);
+    bool setProviderEnabled(const QString &id, bool enabled);
+    bool deleteProvider(const QString &id);
     QJsonObject importAttachment(const QString &sessionId, const QString &fileName,
                                  const QByteArray &bytes, const QString &mime);
     QJsonObject attachment(const QString &sessionId, const QString &attachmentId) const;

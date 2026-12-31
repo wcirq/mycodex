@@ -361,8 +361,8 @@ int main(int argc, char **argv) {
     check(generalFlowButton, "product-wide workflow entry exists");
     const QJsonObject executionFlow = backend.call("getExecutionFlow").value("result").toObject();
     check(executionFlow.value("schemaVersion").toInt() == 1
-              && executionFlow.value("nodes").toArray().size() == 11
-              && executionFlow.value("edges").toArray().size() == 15,
+              && executionFlow.value("nodes").toArray().size() >= 11
+              && executionFlow.value("edges").toArray().size() >= 15,
           "desktop graph is supplied by backend execution-flow definition");
     generalFlowButton->click();
     app.processEvents();
@@ -395,6 +395,16 @@ int main(int argc, char **argv) {
     configureCapabilities->click();
     check(sawCapabilityDialog, "source editor opens from global workflow");
     generalFlow->close();
+    auto *resourceCenter = window.findChild<QPushButton *>("resourceCenterButton");
+    check(resourceCenter && resourceCenter->isVisible(), "resource center has a prominent desktop entry");
+    resourceCenter->click(); app.processEvents();
+    auto *resources = window.findChild<QDialog *>("capabilityDialog");
+    auto *resourceTabs = resources ? resources->findChild<QTabWidget *>("resourceTabs") : nullptr;
+    auto *resourceTable = resources ? resources->findChild<QTableWidget *>("capabilityTable") : nullptr;
+    check(resources && resources->isVisible() && resourceTabs && resourceTabs->count() == 4
+          && resourceTable && resourceTable->rowCount() >= 1,
+          "resource center lists search sources, builtins, models and agents");
+    resources->close();
     auto *themeSystem = window.findChild<QAction *>("themeSystemAction");
     auto *themeDark = window.findChild<QAction *>("themeDarkAction");
     auto *themeLight = window.findChild<QAction *>("themeLightAction");

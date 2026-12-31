@@ -2,6 +2,7 @@
 #include "theme.hpp"
 #include "workflow_editor.hpp"
 #include "general_flow_dialog.hpp"
+#include "capability_dialog.hpp"
 
 #include <QActionGroup>
 #include <QComboBox>
@@ -202,6 +203,10 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     generalFlowButton->setObjectName("generalFlowButton");
     generalFlowButton->setToolTip(QStringLiteral("查看通用分支与循环，并编辑所有项目后续回合使用的智能体工作流"));
     header->addWidget(generalFlowButton);
+    auto *resourcesButton = new QPushButton(QStringLiteral("能力中心"), middle);
+    resourcesButton->setObjectName("resourceCenterButton");
+    resourcesButton->setToolTip(QStringLiteral("管理模型、智能体、知识库、向量库、MCP、Skills 和工具"));
+    header->addWidget(resourcesButton);
     auto *settingsButton = new QToolButton(middle); settingsButton->setText("设置  ⋯");
     settingsButton->setPopupMode(QToolButton::InstantPopup);
     auto *settingsMenu = new QMenu(settingsButton);
@@ -333,6 +338,12 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
         auto *dialog = new GeneralFlowDialog(backend_, this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->show();
+    });
+    connect(resourcesButton, &QPushButton::clicked, this, [this]() {
+        auto *dialog = new CapabilityDialog(backend_, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->show();
+        connect(dialog, &QDialog::finished, this, [this]() { refreshProviders(); });
     });
     connect(runtimeAction, &QAction::triggered, this, [this]() {
         const QJsonObject runtime = request("runtimeInfo").toObject();
@@ -665,6 +676,7 @@ void MainWindow::refreshProviders() {
     for (const auto &v : request("providers").toArray()) {
         const auto p = v.toObject();
         providerProfiles_.insert(p.value("id").toString(), p);
+        if (!p.value("enabled").toBool(true)) continue;
         const QJsonArray modalities = p.value("modalities").toArray();
         const QString capability = modalities.contains("video") ? " · 视频" : modalities.contains("image") ? " · 图文" : " · 文本";
         providerCombo_->addItem(p.value("name").toString() + " · " + p.value("model").toString() + capability,
@@ -1574,12 +1586,12 @@ void MainWindow::configureProvider(bool createNew) {
     layout->addWidget(new QLabel("保存后自动测试连接；OpenAI 兼容地址可填基础地址或完整 /chat/completions 端点。", &dialog));
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
     QString savedId = existing.value("id").toString();
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [this, &dialog, &savedId, name, kind, url, model, keyEnv, key, persist, platform, credentialRef, imageInput, videoInput]() {
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [this, &dialog, &savedId, existing, name, kind, url, model, keyEnv, key, persist, platform, credentialRef, imageInput, videoInput]() {
         if (model->text().trimmed().isEmpty()) { QMessageBox::warning(&dialog, "缺少模型 ID", "请填写服务商提供的准确模型 ID。"); return; }
         QJsonArray modalities{"text"};
         if (imageInput->isChecked()) modalities.append("image");
         if (videoInput->isChecked()) modalities.append("video");
-        const QJsonObject p{{"id", savedId}, {"name", name->text().trimmed()}, {"kind", kind->currentText()}, {"url", url->text().trimmed()}, {"model", model->text().trimmed()}, {"keyEnv", keyEnv->text().trimmed()}, {"platformId", platform->currentData().toString()}, {"credentialRef", credentialRef->text().trimmed()}, {"modalities", modalities}};
+        const QJsonObject p{{"id", savedId}, {"name", name->text().trimmed()}, {"kind", kind->currentText()}, {"url", url->text().trimmed()}, {"model", model->text().trimmed()}, {"keyEnv", keyEnv->text().trimmed()}, {"platformId", platform->currentData().toString()}, {"credentialRef", credentialRef->text().trimmed()}, {"modalities", modalities}, {"enabled", existing.value("enabled").toBool(true)}};
         const QString id = request("saveProvider", {{"provider", p}}).toString();
         if (id.isEmpty()) { QMessageBox::warning(&dialog, "连接配置无效", backend_.lastError()); return; }
         savedId = id;

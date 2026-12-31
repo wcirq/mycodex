@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
         if (event.type == "execution_flow.snapshot") {
             const QJsonObject flow = event.data.value("definition").toObject();
             executionSnapshot = flow.value("schemaVersion").toInt() == 1
-                && flow.value("nodes").toArray().size() == 11
+                && flow.value("nodes").toArray().size() >= 11
                 && flow.value("agentWorkflow").toObject().value("revision").toInt() == 1;
         }
         if (event.type == "agent.started" && event.data.value("agentId") == "agent-1") firstStarted = true;

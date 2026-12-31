@@ -6,6 +6,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialogButtonBox>
 #include <QFont>
 #include <QGuiApplication>
 #include <QClipboard>
@@ -22,6 +23,7 @@
 #include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -372,6 +374,11 @@ WorkflowEditor::WorkflowEditor(BackendClient &backend, QString projectId, QStrin
     toolsCheck_ = new QCheckBox(QStringLiteral("允许文件与命令工具"), configPanel_);
     toolsCheck_->setToolTip(QStringLiteral("写入和命令仍受当前回合的审批规则约束。"));
     form->addRow(QStringLiteral("工具"), toolsCheck_);
+    enabledCheck_ = new QCheckBox(QStringLiteral("启用此智能体"), configPanel_);
+    form->addRow(QStringLiteral("状态"), enabledCheck_);
+    capabilitiesButton_ = new QPushButton(QStringLiteral("继承全部已启用能力"), configPanel_);
+    capabilitiesButton_->setObjectName("agentCapabilitiesButton");
+    form->addRow(QStringLiteral("可用能力"), capabilitiesButton_);
     configLayout->addLayout(form);
     configLayout->addWidget(new QLabel(QStringLiteral("本智能体的系统指令"), configPanel_));
     promptEdit_ = new QPlainTextEdit(configPanel_); promptEdit_->setPlaceholderText(QStringLiteral("描述职责、交接要求与输出格式；上限 12000 字。"));
@@ -447,10 +454,15 @@ WorkflowEditor::WorkflowEditor(BackendClient &backend, QString projectId, QStrin
     connect(toolsCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         if (!updatingInspector_) {
             updateNode(selectedNodeId_, "tools", checked);
+            capabilitiesButton_->setEnabled(checked && projectId_.isEmpty() && modeTurnId_.isEmpty());
             if (!drilledAgentId_.isEmpty() && modeTurnId_.isEmpty())
                 QTimer::singleShot(0, this, [this]() { renderAgentCanvas(); });
         }
     });
+    connect(enabledCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!updatingInspector_) updateNode(selectedNodeId_, "enabled", checked);
+    });
+    connect(capabilitiesButton_, &QPushButton::clicked, this, [this]() { chooseCapabilities(); });
     connect(steps_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
         if (!item) return;
         const QString id = item->data(0, Qt::UserRole).toString();
@@ -477,6 +489,67 @@ WorkflowEditor::WorkflowEditor(BackendClient &backend, QString projectId, QStrin
     loadProviders();
     loadTurns(preferredTurnId);
     pollTimer_->start();
+}
+void WorkflowEditor::chooseCapabilities() {
+    if (!projectId_.isEmpty() || !modeTurnId_.isEmpty()) return;
+    const QJsonObject agent = nodeById(selectedNodeId_);
+    if (agent.value("type") != "agent") return;
+    const QJsonObject config = call("getCapabilityConfig").toObject();
+    if (config.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("加载能力失败"), modeLabel_->text());
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("选择智能体可用能力"));
+    dialog.resize(530, 570);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *note = new QLabel(QStringLiteral("勾选后，该智能体只能使用所选能力；资源中心的停用设置仍会生效。修改仅影响后续回合。"), &dialog);
+    note->setWordWrap(true); layout->addWidget(note);
+    auto *inherit = new QCheckBox(QStringLiteral("继承全部已启用能力"), &dialog);
+    inherit->setChecked(!agent.contains("capabilityIds")); layout->addWidget(inherit);
+    auto *items = new QListWidget(&dialog); layout->addWidget(items, 1);
+    const QJsonArray assigned = agent.value("capabilityIds").toArray();
+    const QStringList builtinNames{"list_files", "read_file", "search_code", "apply_patch",
+        "write_file", "run_command", "start_background_job", "ask_user"};
+    const QJsonObject builtinSettings = config.value("builtinTools").toObject();
+    for (const QString &name : builtinNames) {
+        auto *item = new QListWidgetItem(QStringLiteral("内置 · ") + name, items);
+        item->setData(Qt::UserRole, name);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(assigned.contains(name) ? Qt::Checked : Qt::Unchecked);
+        if (!builtinSettings.value(name).toBool(true)) item->setText(item->text() + QStringLiteral("（已停用）"));
+    }
+    for (const QJsonValue &value : config.value("sources").toArray()) {
+        const QJsonObject source = value.toObject();
+        const QString id = "source_" + source.value("id").toString();
+        auto *item = new QListWidgetItem(source.value("name").toString(id) + " · " + source.value("kind").toString(), items);
+        item->setData(Qt::UserRole, id);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(assigned.contains(id) ? Qt::Checked : Qt::Unchecked);
+        if (!source.value("enabled").toBool(true)) item->setText(item->text() + QStringLiteral("（已停用）"));
+    }
+    items->setEnabled(!inherit->isChecked());
+    connect(inherit, &QCheckBox::toggled, items, &QListWidget::setDisabled);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    if (inherit->isChecked()) {
+        QJsonObject updated = agent;
+        updated.remove("capabilityIds");
+        QVector<QJsonObject> nodes = orderedNodes(definition_);
+        for (QJsonObject &node : nodes) if (node.value("id") == selectedNodeId_) node = updated;
+        replaceOrderedNodes(nodes);
+        markDirty();
+    } else {
+        QJsonArray selected;
+        for (int index = 0; index < items->count(); ++index)
+            if (items->item(index)->checkState() == Qt::Checked)
+                selected.append(items->item(index)->data(Qt::UserRole).toString());
+        updateNode(selectedNodeId_, "capabilityIds", selected);
+    }
+    renderInspector();
 }
 
 WorkflowEditor::~WorkflowEditor() {
@@ -564,7 +637,9 @@ void WorkflowEditor::loadProviders() {
     for (const auto &value : call("providers").toArray()) {
         const QJsonObject provider = value.toObject();
         providerCombo_->addItem(provider.value("name").toString() + QStringLiteral(" · ")
-                                + provider.value("model").toString(), provider.value("id").toString());
+                                + provider.value("model").toString()
+                                + (provider.value("enabled").toBool(true) ? QString() : QStringLiteral("（已停用）")),
+                                provider.value("id").toString());
     }
 }
 void WorkflowEditor::loadTurns(const QString &preferredTurnId) {
@@ -1048,6 +1123,11 @@ void WorkflowEditor::renderInspector() {
     providerCombo_->setCurrentIndex(qMax(0, providerIndex)); providerCombo_->setEnabled(editable);
     promptEdit_->setPlainText(node.value("prompt").toString()); promptEdit_->setEnabled(editable);
     toolsCheck_->setChecked(node.value("tools").toBool()); toolsCheck_->setEnabled(editable);
+    enabledCheck_->setChecked(node.value("enabled").toBool(true)); enabledCheck_->setEnabled(editable);
+    capabilitiesButton_->setText(node.contains("capabilityIds")
+        ? QStringLiteral("指定 %1 项能力…").arg(node.value("capabilityIds").toArray().size())
+        : QStringLiteral("继承全部已启用能力…"));
+    capabilitiesButton_->setEnabled(editable && toolsCheck_->isChecked());
     const bool trace = !modeTurnId_.isEmpty();
     const bool inner = !drilledAgentId_.isEmpty();
     configPanel_->setVisible(!inner || !trace);
@@ -1562,7 +1642,7 @@ void WorkflowEditor::addAgent() {
                                              && nodes[i].value("type").toString() != "end") { at = i + 1; break; }
     const QString id = "agent-" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
     QJsonObject node{{"id", id}, {"type", "agent"}, {"name", QStringLiteral("智能体 %1").arg(count + 1)},
-                     {"providerId", ""}, {"prompt", QStringLiteral("围绕用户任务完成当前节点的职责，并清楚交接结果。")}, {"tools", false}};
+                     {"providerId", ""}, {"prompt", QStringLiteral("围绕用户任务完成当前节点的职责，并清楚交接结果。")}, {"tools", false}, {"enabled", true}};
     nodes.insert(at, node); selectedNodeId_ = id; replaceOrderedNodes(nodes);
 }
 void WorkflowEditor::removeAgent() {

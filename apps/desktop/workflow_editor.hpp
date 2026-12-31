@@ -63,6 +63,7 @@ private:
     void addAgent();
     void removeAgent();
     void moveAgent(int direction);
+    void chooseCapabilities();
     void useTraceAsDraft();
     QVector<QJsonObject> orderedNodes(const QJsonObject &definition) const;
     void replaceOrderedNodes(const QVector<QJsonObject> &nodes);
@@ -112,6 +113,8 @@ private:
     QComboBox *providerCombo_ = nullptr;
     QPlainTextEdit *promptEdit_ = nullptr;
     QCheckBox *toolsCheck_ = nullptr;
+    QCheckBox *enabledCheck_ = nullptr;
+    QPushButton *capabilitiesButton_ = nullptr;
     QTreeWidget *steps_ = nullptr;
     QPlainTextEdit *detail_ = nullptr;
     QPushButton *fullModelCallButton_ = nullptr;

@@ -117,7 +117,7 @@ bool validateWorkflow(const QJsonObject &definition, const QVector<Provider> &pr
     QHash<QString, QString> types;
     QHash<QString, int> incoming;
     QHash<QString, int> outgoing;
-    int startCount = 0, endCount = 0, agentCount = 0;
+    int startCount = 0, endCount = 0, agentCount = 0, activeAgentCount = 0;
     for (const QJsonValue &value : nodes) {
         if (!value.isObject()) return fail(error, QStringLiteral("节点格式无效"));
         const QJsonObject node = value.toObject();
@@ -135,6 +135,21 @@ bool validateWorkflow(const QJsonObject &definition, const QVector<Provider> &pr
         else if (type == "end") ++endCount;
         else if (type == "agent") {
             ++agentCount;
+            if (node.contains("enabled") && !node.value("enabled").isBool())
+                return fail(error, QStringLiteral("智能体启用状态须为布尔值"));
+            if (node.value("enabled").toBool(true)) ++activeAgentCount;
+            if (node.contains("capabilityIds")) {
+                const QJsonArray selected = node.value("capabilityIds").toArray();
+                if (!node.value("capabilityIds").isArray() || selected.size() > 80)
+                    return fail(error, QStringLiteral("智能体能力清单无效"));
+                QSet<QString> unique;
+                for (const QJsonValue &tool : selected) {
+                    const QString name = tool.toString();
+                    if (!tool.isString() || !QRegularExpression("^[A-Za-z0-9_-]{1,80}$").match(name).hasMatch()
+                        || unique.contains(name)) return fail(error, QStringLiteral("智能体能力名称无效或重复"));
+                    unique.insert(name);
+                }
+            }
             if (!node.value("prompt").isString() || !node.value("providerId").isString())
                 return fail(error, QStringLiteral("智能体提示词和模型连接须为文本"));
             const QString prompt = node.value("prompt").toString();
@@ -149,7 +164,7 @@ bool validateWorkflow(const QJsonObject &definition, const QVector<Provider> &pr
             }
         } else return fail(error, QStringLiteral("不支持的节点类型：") + type);
     }
-    if (startCount != 1 || endCount != 1 || agentCount < 1 || agentCount > 8)
+    if (startCount != 1 || endCount != 1 || agentCount < 1 || agentCount > 8 || activeAgentCount < 1)
         return fail(error, QStringLiteral("工作流须有且仅有一个开始、一个结束和 1 到 8 个智能体"));
     QSet<QString> uniqueEdges;
     for (const QJsonValue &value : edges) {

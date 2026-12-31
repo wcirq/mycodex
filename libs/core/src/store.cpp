@@ -79,6 +79,7 @@ bool Store::createSchema() {
     if (!names.contains("platform_id") && !execSql("ALTER TABLE providers ADD COLUMN platform_id TEXT NOT NULL DEFAULT 'custom'")) return false;
     if (!names.contains("credential_ref") && !execSql("ALTER TABLE providers ADD COLUMN credential_ref TEXT NOT NULL DEFAULT ''")) return false;
     if (!names.contains("modalities") && !execSql("ALTER TABLE providers ADD COLUMN modalities TEXT NOT NULL DEFAULT 'text'")) return false;
+    if (!names.contains("enabled") && !execSql("ALTER TABLE providers ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")) return false;
     return execSql("CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE)")
         && execSql("CREATE INDEX IF NOT EXISTS attachments_session_id ON attachments(session_id)");
 }
@@ -278,7 +279,10 @@ QJsonObject Store::capabilityConfig() const {
     if (!q.exec("SELECT value FROM settings WHERE key='capability_config'")) {
         error_ = q.lastError().text(); return {};
     }
-    if (!q.next()) return {{"revision", 0}, {"sources", QJsonArray{}}};
+    if (!q.next()) return {{"revision", 0}, {"sources", QJsonArray{QJsonObject{
+        {"id", "web"}, {"kind", "web_search"}, {"name", QStringLiteral("互联网搜索（Bing RSS）")},
+        {"enabled", true}, {"url", "https://www.bing.com/search?format=rss"},
+        {"queryParam", "q"}, {"method", "GET"}}}}};
     const QJsonDocument document = QJsonDocument::fromJson(q.value(0).toByteArray());
     if (!document.isObject()) { error_ = "能力配置损坏"; return {}; }
     return document.object();
@@ -288,10 +292,17 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
         error_ = "能力配置格式无效"; return {};
     }
     const QJsonArray sources = config.value("sources").toArray();
+    const QJsonObject builtinTools = config.value("builtinTools").toObject();
+    static const QStringList builtinNames{"list_files", "read_file", "search_code", "apply_patch",
+        "write_file", "run_command", "start_background_job", "ask_user"};
+    for (auto it = builtinTools.begin(); it != builtinTools.end(); ++it)
+        if (!builtinNames.contains(it.key()) || !it.value().isBool()) {
+            error_ = "内置工具状态无效"; return {};
+        }
     if (sources.size() > 64) { error_ = "最多配置 64 个资料源"; return {}; }
     QSet<QString> ids;
     const QRegularExpression identifier("^[a-z][a-z0-9_-]{0,63}$");
-    const QSet<QString> kinds{"web_search", "knowledge_http", "vector_http", "database_sqlite", "crawler", "download", "mcp_stdio", "skills", "git"};
+    const QSet<QString> kinds{"web_search", "knowledge_http", "vector_http", "api_http", "database_sqlite", "crawler", "download", "mcp_stdio", "skills", "git"};
     QJsonArray sanitized;
     for (const QJsonValue &value : sources) {
         if (!value.isObject()) { error_ = "资料源格式无效"; return {}; }
@@ -305,7 +316,7 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
             error_ = "资料源 ID、类型、名称或启用状态无效"; return {};
         }
         ids.insert(id);
-        if (kind == "web_search" || kind == "knowledge_http" || kind == "vector_http") {
+        if (kind == "web_search" || kind == "knowledge_http" || kind == "vector_http" || kind == "api_http") {
             const QUrl endpoint(source.value("url").toString());
             if (!endpoint.isValid() || endpoint.host().isEmpty()
                 || (endpoint.scheme() != "https" && !(endpoint.scheme() == "http"
@@ -342,8 +353,8 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
             || (source.contains("arguments") && !source.value("arguments").isArray()))) {
             error_ = "MCP 服务须配置程序路径和工具名称"; return {};
         }
-        if (kind == "mcp_stdio" && !source.value("readOnly").isBool()) {
-            error_ = "MCP 工具必须明确配置是否只读"; return {};
+        if ((kind == "mcp_stdio" || kind == "api_http") && !source.value("readOnly").isBool()) {
+            error_ = "MCP 或第三方 API 工具必须明确配置是否只读"; return {};
         }
         QJsonObject safe{{"id", id}, {"kind", kind}, {"name", source.value("name")},
                          {"enabled", source.value("enabled")}};
@@ -360,7 +371,8 @@ QJsonObject Store::saveCapabilityConfig(const QJsonObject &config, int expectedR
         error_ = current.isEmpty() ? error_ : QStringLiteral("能力配置已在其他窗口修改，请刷新");
         db_.rollback(); return {};
     }
-    QJsonObject saved{{"revision", expectedRevision + 1}, {"sources", sanitized}};
+    QJsonObject saved{{"revision", expectedRevision + 1}, {"sources", sanitized},
+                      {"builtinTools", builtinTools}};
     QSqlQuery q(db_);
     q.prepare("INSERT INTO settings(key,value) VALUES('capability_config',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     q.addBindValue(QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
@@ -733,13 +745,13 @@ bool Store::addUsage(const QString &sessionId, const QString &model, qint64 inpu
 }
 QVector<Provider> Store::providers() const {
     QVector<Provider> items; QSqlQuery q(db_);
-    if (!q.exec("SELECT id,name,kind,url,model,key_env,platform_id,credential_ref,modalities FROM providers ORDER BY name")) return items;
-    while (q.next()) items.push_back({q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(), q.value(5).toString(), q.value(6).toString(), q.value(7).toString(), q.value(8).toString().split(',', Qt::SkipEmptyParts)});
+    if (!q.exec("SELECT id,name,kind,url,model,key_env,platform_id,credential_ref,modalities,enabled FROM providers ORDER BY name")) return items;
+    while (q.next()) items.push_back({q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(), q.value(5).toString(), q.value(6).toString(), q.value(7).toString(), q.value(8).toString().split(',', Qt::SkipEmptyParts), q.value(9).toBool()});
     return items;
 }
 Provider Store::provider(const QString &id) const {
-    QSqlQuery q(db_); q.prepare("SELECT id,name,kind,url,model,key_env,platform_id,credential_ref,modalities FROM providers WHERE id=?"); q.addBindValue(id);
-    if (q.exec() && q.next()) return {q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(), q.value(5).toString(), q.value(6).toString(), q.value(7).toString(), q.value(8).toString().split(',', Qt::SkipEmptyParts)};
+    QSqlQuery q(db_); q.prepare("SELECT id,name,kind,url,model,key_env,platform_id,credential_ref,modalities,enabled FROM providers WHERE id=?"); q.addBindValue(id);
+    if (q.exec() && q.next()) return {q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString(), q.value(5).toString(), q.value(6).toString(), q.value(7).toString(), q.value(8).toString().split(',', Qt::SkipEmptyParts), q.value(9).toBool()};
     return {};
 }
 QString Store::saveProvider(Provider p) {
@@ -750,10 +762,38 @@ QString Store::saveProvider(Provider p) {
     if (p.platformId.isEmpty()) p.platformId = "custom";
     if (p.credentialRef.isEmpty()) p.credentialRef = p.id;
     if (p.modalities.isEmpty()) p.modalities = {"text"};
-    QSqlQuery q(db_); q.prepare("INSERT INTO providers(id,name,kind,url,model,key_env,platform_id,credential_ref,modalities) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,url=excluded.url,model=excluded.model,key_env=excluded.key_env,platform_id=excluded.platform_id,credential_ref=excluded.credential_ref,modalities=excluded.modalities");
-    q.addBindValue(p.id); q.addBindValue(p.name); q.addBindValue(p.kind); q.addBindValue(p.url); q.addBindValue(nonNull(p.model)); q.addBindValue(nonNull(p.keyEnv)); q.addBindValue(p.platformId); q.addBindValue(p.credentialRef); q.addBindValue(p.modalities.join(','));
+    QSqlQuery q(db_); q.prepare("INSERT INTO providers(id,name,kind,url,model,key_env,platform_id,credential_ref,modalities,enabled) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,url=excluded.url,model=excluded.model,key_env=excluded.key_env,platform_id=excluded.platform_id,credential_ref=excluded.credential_ref,modalities=excluded.modalities,enabled=excluded.enabled");
+    q.addBindValue(p.id); q.addBindValue(p.name); q.addBindValue(p.kind); q.addBindValue(p.url); q.addBindValue(nonNull(p.model)); q.addBindValue(nonNull(p.keyEnv)); q.addBindValue(p.platformId); q.addBindValue(p.credentialRef); q.addBindValue(p.modalities.join(',')); q.addBindValue(p.enabled ? 1 : 0);
     if (!q.exec()) { error_ = q.lastError().text(); return {}; }
     return p.id;
+}
+bool Store::setProviderEnabled(const QString &id, bool enabled) {
+    if (provider(id).id.isEmpty()) { error_ = "模型连接不存在"; return false; }
+    QSqlQuery q(db_); q.prepare("UPDATE providers SET enabled=? WHERE id=?");
+    q.addBindValue(enabled ? 1 : 0); q.addBindValue(id);
+    if (!q.exec()) { error_ = q.lastError().text(); return false; }
+    return true;
+}
+bool Store::deleteProvider(const QString &id) {
+    if (provider(id).id.isEmpty()) { error_ = "模型连接不存在"; return false; }
+    for (const QString &table : {QStringLiteral("sessions"), QStringLiteral("schedules")}) {
+        QSqlQuery q(db_); q.prepare("SELECT 1 FROM " + table + " WHERE provider_id=? LIMIT 1"); q.addBindValue(id);
+        if (!q.exec()) { error_ = q.lastError().text(); return false; }
+        if (q.next()) { error_ = "模型连接已被会话或定时任务使用；可以先停用"; return false; }
+    }
+    QSqlQuery workflows(db_);
+    if (!workflows.exec("SELECT definition FROM workflows UNION ALL SELECT value FROM settings WHERE key='global_agent_workflow'")) {
+        error_ = workflows.lastError().text(); return false;
+    }
+    while (workflows.next()) {
+        for (const QJsonValue &value : QJsonDocument::fromJson(workflows.value(0).toByteArray()).object().value("nodes").toArray())
+            if (value.toObject().value("providerId").toString() == id) {
+                error_ = "模型连接已被智能体引用；可以先停用"; return false;
+            }
+    }
+    QSqlQuery q(db_); q.prepare("DELETE FROM providers WHERE id=?"); q.addBindValue(id);
+    if (!q.exec()) { error_ = q.lastError().text(); return false; }
+    return true;
 }
 QJsonObject Store::importAttachment(const QString &sessionId, const QString &fileName,
                                     const QByteArray &bytes, const QString &mime) {

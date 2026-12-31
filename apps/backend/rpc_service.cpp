@@ -16,7 +16,7 @@
 namespace {
 QJsonObject projectJson(const wb::Project &p) { return {{"id", p.id}, {"name", p.name}, {"path", p.path}, {"prompt", p.prompt}}; }
 QJsonObject sessionJson(const wb::Session &s) { return {{"id", s.id}, {"projectId", s.projectId}, {"title", s.title}, {"providerId", s.providerId}, {"createdAt", s.createdAt}}; }
-QJsonObject providerJson(const wb::Provider &p) { return {{"id", p.id}, {"name", p.name}, {"kind", p.kind}, {"url", p.url}, {"model", p.model}, {"keyEnv", p.keyEnv}, {"platformId", p.platformId}, {"credentialRef", p.credentialRef}, {"modalities", QJsonArray::fromStringList(p.modalities)}}; }
+QJsonObject providerJson(const wb::Provider &p) { return {{"id", p.id}, {"name", p.name}, {"kind", p.kind}, {"url", p.url}, {"model", p.model}, {"keyEnv", p.keyEnv}, {"platformId", p.platformId}, {"credentialRef", p.credentialRef}, {"modalities", QJsonArray::fromStringList(p.modalities)}, {"enabled", p.enabled}}; }
 QJsonObject messageJson(const wb::Message &m) { return {{"id", m.id}, {"role", m.role}, {"content", m.content}, {"meta", m.meta}, {"createdAt", m.createdAt}}; }
 QJsonObject scheduleJson(const wb::Schedule &s) { return {{"id", s.id}, {"projectId", s.projectId}, {"sourceSessionId", s.sourceSessionId}, {"name", s.name}, {"prompt", s.prompt}, {"providerId", s.providerId}, {"intervalMinutes", s.intervalMinutes}, {"nextAt", s.nextAt}, {"enabled", s.enabled}}; }
 QJsonObject turnJson(const wb::TurnRecord &t) { return {{"id", t.id}, {"sessionId", t.sessionId}, {"prompt", t.prompt}, {"status", t.status}, {"startedAt", t.startedAt}, {"finishedAt", t.finishedAt}, {"reason", t.reason}}; }
@@ -463,9 +463,12 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
         QJsonArray values; for (const auto &v : workbench_.providers()) values.append(providerJson(v)); result = values;
     } else if (method == "saveProvider") {
         const auto v = p.value("provider").toObject();
+          const wb::Provider previous = workbench_.provider(v.value("id").toString());
+          const bool enabled = v.contains("enabled") ? v.value("enabled").toBool(true)
+              : previous.id.isEmpty() ? true : previous.enabled;
         QStringList modalities;
         for (const auto &value : v.value("modalities").toArray()) modalities << value.toString();
-        wb::Provider item{v.value("id").toString(), v.value("name").toString(), v.value("kind").toString(), v.value("url").toString(), v.value("model").toString(), v.value("keyEnv").toString(), v.value("platformId").toString(), v.value("credentialRef").toString(), modalities};
+          wb::Provider item{v.value("id").toString(), v.value("name").toString(), v.value("kind").toString(), v.value("url").toString(), v.value("model").toString(), v.value("keyEnv").toString(), v.value("platformId").toString(), v.value("credentialRef").toString(), modalities, enabled};
         const QString value = workbench_.saveProvider(item);
         if (value.isEmpty()) error = workbench_.lastError();
         else {
@@ -477,6 +480,14 @@ QJsonObject RpcService::dispatch(const QJsonObject &request) {
             }
             result = value;
         }
+    } else if (method == "setProviderEnabled") {
+        if (!p.value("enabled").isBool()) error = "请提供启用状态";
+        else if (!workbench_.setProviderEnabled(p.value("providerId").toString(), p.value("enabled").toBool()))
+            error = workbench_.lastError();
+        else result = true;
+    } else if (method == "deleteProvider") {
+        if (!workbench_.deleteProvider(p.value("providerId").toString())) error = workbench_.lastError();
+        else result = true;
     } else if (method == "setProviderKey") {
         const bool ok = workbench_.setProviderKey(p.value("providerId").toString(), p.value("key").toString(), p.value("persist").toBool());
         if (!ok) error = workbench_.lastError();

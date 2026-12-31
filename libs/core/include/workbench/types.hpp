@@ -18,6 +18,7 @@ struct Provider {
     QString platformId; // aggregator or direct provider; independent of wire protocol
     QString credentialRef; // shared key slot, defaults to this provider ID
     QStringList modalities; // supported input: text, image, video
+    bool enabled = true;
 };
 struct Message { qint64 id = 0; QString sessionId; QString role; QString content; QJsonObject meta; QString createdAt; };
 struct Usage { qint64 input = 0; qint64 output = 0; bool complete = true; };

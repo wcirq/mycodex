@@ -97,6 +97,10 @@ int main(int argc, char **argv) {
                 const QJsonObject submitted = QJsonDocument::fromJson(buffer->mid(split + 4, length)).object();
                 check(submitted.value("query") == "design", "vector POST JSON query");
                 respond(socket, R"({"matches":[{"text":"vector fact"}]})");
+            } else if (header.startsWith("GET /api?")) {
+                ++sourceRequests;
+                check(header.contains("q=weather"), "third-party API query parameter");
+                respond(socket, R"({"answer":"api fact"})");
             } else {
                 ++modelRequests;
                 modelBodies.append(QJsonDocument::fromJson(buffer->mid(split + 4, length)).object());
@@ -108,6 +112,8 @@ int main(int argc, char **argv) {
                     respond(socket, answer("checking MCP", "mcp-1", "source_mcp", {{"arguments", "{\"target\":\"demo\"}"}}));
                 else if (modelRequests == 6)
                     respond(socket, answer("checking vector", "vector-1", "source_vector", {{"query", "design"}}));
+                else if (modelRequests == 8)
+                    respond(socket, answer("checking API", "api-1", "source_api", {{"query", "weather"}}));
                 else respond(socket, answer("final with sources"));
             }
         });
@@ -187,9 +193,21 @@ int main(int argc, char **argv) {
           "vector POST turn completed");
     check(QJsonDocument(modelBodies[6]).toJson(QJsonDocument::Compact).contains("vector fact"),
           "vector POST result returned to model");
+    const QJsonObject apiConfig = core.saveCapabilityConfig({{"sources", QJsonArray{QJsonObject{
+        {"id", "api"}, {"kind", "api_http"}, {"name", "Read-only API"}, {"enabled", true},
+        {"url", endpoint + "/api"}, {"queryParam", "q"}, {"readOnly", true}}}}}, 3);
+    check(apiConfig.value("revision").toInt() == 4, "save third-party API capability");
+    finished = false; success = false;
+    check(core.start(sessionId, "Read API source"), "API turn started");
+    QTimer::singleShot(12000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(finished && success && modelRequests == 9 && sourceRequests == 3,
+          "third-party API turn completed");
+    check(QJsonDocument(modelBodies[8]).toJson(QJsonDocument::Compact).contains("api fact"),
+          "third-party API result returned to model");
     const QJsonObject sanitized = core.saveCapabilityConfig({{"sources", QJsonArray{QJsonObject{
-        {"id", "safe"}, {"kind", "git"}, {"name", "Git"}, {"enabled", true}, {"apiKey", "MUST_NOT_PERSIST"}}}}}, 3);
-    check(sanitized.value("revision").toInt() == 4, "save sanitized config");
+        {"id", "safe"}, {"kind", "git"}, {"name", "Git"}, {"enabled", true}, {"apiKey", "MUST_NOT_PERSIST"}}}}}, 4);
+    check(sanitized.value("revision").toInt() == 5, "save sanitized config");
     check(!QJsonDocument(core.capabilityConfig()).toJson().contains("MUST_NOT_PERSIST"), "secret value rejected from storage");
     return 0;
 }
