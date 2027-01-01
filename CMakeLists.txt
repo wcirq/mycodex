@@ -45,14 +45,19 @@ target_link_libraries(workbenchd PRIVATE workbench_core)
 
 add_library(workbench_tui_view
     apps/tui/cells.cpp apps/tui/cells.hpp
+    apps/tui/mouse.cpp apps/tui/mouse.hpp
+    apps/tui/selection.cpp apps/tui/selection.hpp
     apps/tui/transcript.cpp apps/tui/transcript.hpp
     apps/tui/screen.cpp apps/tui/screen.hpp)
 target_include_directories(workbench_tui_view PUBLIC apps/tui)
 target_link_libraries(workbench_tui_view PUBLIC Qt6::Core)
 
 add_executable(workbench apps/cli/main.cpp apps/tui/fullscreen.cpp apps/tui/fullscreen.hpp
-    apps/tui/terminal.cpp)
+    apps/tui/terminal.cpp apps/tui/interaction.cpp)
 target_link_libraries(workbench PRIVATE workbench_client workbench_tui_view)
+if(WIN32)
+    target_link_libraries(workbench PRIVATE User32)
+endif()
 
 add_executable(workbench-desktop apps/desktop/main.cpp apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
     apps/desktop/theme.cpp apps/desktop/theme.hpp

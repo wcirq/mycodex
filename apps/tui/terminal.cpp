@@ -1,6 +1,7 @@
 #include "fullscreen.hpp"
 
 #include "cells.hpp"
+#include <cstring>
 #include <QSocketNotifier>
 #include <QTextStream>
 
@@ -9,6 +10,8 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <QProcess>
+#include <QStandardPaths>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -17,7 +20,7 @@
 
 namespace tui {
 Fullscreen::~Fullscreen() {
-    if (screenEntered_) write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l");
+    if (screenEntered_) write("\x1b[0m\x1b[?1002l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l");
 #ifdef Q_OS_WIN
     if (inputHandle_) SetConsoleMode(static_cast<HANDLE>(inputHandle_), originalInputMode_);
     if (outputHandle_) SetConsoleMode(static_cast<HANDLE>(outputHandle_), originalOutputMode_);
@@ -41,7 +44,8 @@ int Fullscreen::run() {
         return 1;
     }
     const DWORD raw = (originalInputMode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT
-                                             | ENABLE_VIRTUAL_TERMINAL_INPUT)) | ENABLE_WINDOW_INPUT;
+                                             | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_QUICK_EDIT_MODE))
+                       | ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
     if (!SetConsoleMode(static_cast<HANDLE>(inputHandle_), raw)
         || !SetConsoleMode(static_cast<HANDLE>(outputHandle_), originalOutputMode_ | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
         QTextStream(stderr) << "终端不支持 ANSI 显示，请在 Windows Terminal 中运行。\n";
@@ -53,7 +57,27 @@ int Fullscreen::run() {
         while (count-- > 0) {
             INPUT_RECORD record{}; DWORD read = 0;
             if (!ReadConsoleInputW(static_cast<HANDLE>(inputHandle_), &record, 1, &read) || !read) break;
-            if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) dirty_ = true;
+            if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) { dirty_ = true; continue; }
+            if (record.EventType == MOUSE_EVENT) {
+                const auto &m = record.Event.MouseEvent;
+                CONSOLE_SCREEN_BUFFER_INFO info{};
+                if (!GetConsoleScreenBufferInfo(static_cast<HANDLE>(outputHandle_), &info)) continue;
+                const int x = m.dwMousePosition.X-info.srWindow.Left;
+                const int y = m.dwMousePosition.Y-info.srWindow.Top;
+                const bool left = m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED;
+                if (m.dwEventFlags == MOUSE_WHEELED) {
+                    wheelDelta_ += static_cast<SHORT>(HIWORD(m.dwButtonState));
+                    if (const int turns = wheelDelta_ / WHEEL_DELTA) mouse({Pointer::Wheel,x,y,-turns});
+                    wheelDelta_ %= WHEEL_DELTA;
+                } else if (m.dwEventFlags == MOUSE_MOVED) {
+                    if (left) mouse({Pointer::Move,x,y});
+                } else if (!m.dwEventFlags || m.dwEventFlags == DOUBLE_CLICK) {
+                    if (left) mouse({Pointer::Press,x,y});
+                    else if (m.dwButtonState & RIGHTMOST_BUTTON_PRESSED) mouse({Pointer::Copy,x,y});
+                    else if (!m.dwButtonState) mouse({Pointer::Release,x,y});
+                }
+                continue;
+            }
             if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
             const auto &e = record.Event.KeyEvent;
             const auto vk = e.wVirtualKeyCode;
@@ -110,7 +134,7 @@ int Fullscreen::run() {
             for (ssize_t i = 0; i < size; ++i) consumeByte(bytes[i]);
     });
 #endif
-    write("\x1b[?1049h\x1b[?25l");
+    write("\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h");
 #ifndef Q_OS_WIN
     write("\x1b[?2004h");
 #endif
@@ -186,7 +210,7 @@ void Fullscreen::consumeByte(char byte) {
         escape_ += byte;
         escapeTimer_.start(60);
         if (escape_.size() == 1 || escape_ == "\x1b[" || escape_ == "\x1bO") return;
-        if (escape_.size() < 20 && code >= 0x20 && code < 0x40) return;
+        if (escape_.size() < 32 && code >= 0x20 && code < 0x40) return;
         static const QHash<QByteArray, int> sequences{
             {"[A",Up},{"[B",Down},{"[C",Right},{"[D",Left},{"OA",Up},{"OB",Down},{"OC",Right},{"OD",Left},
             {"[H",Home},{"[F",End},{"OH",Home},{"OF",End},{"[1~",Home},{"[4~",End},
@@ -196,6 +220,7 @@ void Fullscreen::consumeByte(char byte) {
         escape_.clear();
         escapeTimer_.stop();
         if (seq == "[200~") pasting_ = true;
+        else if (const auto report = sgrMouse(seq)) mouse(*report);
         else if (sequences.contains(seq)) key(sequences.value(seq));
         else if (seq.size() == 1) { key(27); consumeByte(byte); }
         return;
@@ -209,12 +234,67 @@ void Fullscreen::consumeByte(char byte) {
 }
 #endif
 
+QString Fullscreen::writeClipboard(const QString &text) {
+#ifdef Q_OS_WIN
+    // Give the clipboard a real owner even under ConPTY (which has no visible HWND).
+    const auto value = QString(text).replace('\n',"\r\n");
+    const auto bytes = size_t(value.size()+1)*sizeof(wchar_t);
+    auto block = GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if (!block) return "无法分配剪贴板内存";
+    if (void *p = GlobalLock(block)) {
+        std::memcpy(p,value.utf16(),bytes);
+        GlobalUnlock(block);
+        const HWND owner = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+        if (owner) {
+            if (OpenClipboard(owner)) {
+                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,block)) block = nullptr;
+                CloseClipboard();
+            }
+            DestroyWindow(owner);
+        }
+    }
+    if (!block) return "已复制到剪贴板";
+    GlobalFree(block);
+    return "剪贴板不可用，请稍后再试";
+#else
+    const auto bytes = text.toUtf8();
+    const auto send = [&](const QString &app,const QStringList &args) {
+        const auto program = QStandardPaths::findExecutable(app);
+        if (program.isEmpty()) return false;
+        QProcess helper;
+        helper.start(program,args);
+        if (!helper.waitForStarted(1000) || helper.write(bytes) != bytes.size()) return false;
+        helper.closeWriteChannel();
+        return helper.waitForFinished(1500) && helper.exitStatus() == QProcess::NormalExit && !helper.exitCode();
+    };
+    if ((!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") && send("wl-copy",{}))
+        || (!qEnvironmentVariableIsEmpty("DISPLAY")
+            && (send("xclip",{"-selection","clipboard","-in"}) || send("xsel",{"--clipboard","--input"}))))
+        return "已复制到剪贴板";
+    // A terminal may accept OSC 52 when no desktop clipboard is available.
+    if (bytes.size() > 74000) return "选区过长，请缩小选区或安装 wl-copy / xclip";
+    write(QStringLiteral("\x1b]52;c;")+QString::fromLatin1(bytes.toBase64())+QChar(7));
+    return "已向终端请求复制，需要终端支持 OSC 52";
+#endif
+}
+
 void Fullscreen::draw() {
-    auto frame = render(s_,terminalWidth(),terminalHeight());
+    const int width = terminalWidth(), height = terminalHeight();
+    if (previous_.columns != width-1 || previous_.rows.size() != height) clearSelection();
+    const bool frozen = downX_ >= 0 || selection_.active();
+    auto frame = frozen ? mouseFrame_ : render(s_,width,height);
+    if (selection_.active()) {
+        highlightSelection(frame.rows,selection_,s_.light,s_.color);
+        frame.cursorX = frame.cursorY = -1;
+        frame.showHint("[复制]  Ctrl+C 或右键复制   Esc 取消选区",s_.light,s_.color);
+    } else if (copyHint_.isActive()) {
+        frame.showHint(copyMessage_,s_.light,s_.color);
+        frame.hits.removeIf([height](const Hit &hit) { return hit.y == height-1; });
+    }
     const auto output = frame.changes(previous_);
     if (!output.isEmpty()) write(output);
     previous_ = std::move(frame);
-    approvalVisible_ = s_.reviewing() && s_.page == Page::Chat && !s_.nav
+    approvalVisible_ = !frozen && s_.reviewing() && s_.page == Page::Chat && !s_.nav
         && previous_.columns >= 29 && previous_.rows.size() >= 9;
     dirty_ = false;
 }

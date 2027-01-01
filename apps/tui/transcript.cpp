@@ -17,8 +17,15 @@ struct Output {
             prefix.clear();
             width = 0;
         }
-        const auto parts = cells::wrap(text, qMax(1, columns - width));
-        for (const auto &part : parts) rows.append(Line{prefix + part, tone});
+        const auto source = cells::clean(text);
+        const auto parts = cells::wrap(source, qMax(1, columns - width));
+        qsizetype offset = 0;
+        for (const auto &part : parts) {
+            const bool wrapped = offset > 0 && source.at(offset-1) != '\n';
+            rows.append(Line{prefix + part, tone, -1, wrapped, prefix == "│ " ? int(prefix.size()) : 0});
+            offset += part.size();
+            if (offset < source.size() && source.at(offset) == '\n') ++offset;
+        }
     }
 
     void markdown(const QString &content) {
@@ -75,18 +82,27 @@ void previewFile(Output &out, const QJsonObject &p) {
 }
 } // namespace
 
-QVector<Line> chatLines(const QJsonArray &messages, const QString &live, int columns, bool expanded) {
+QVector<Line> chatLines(const QJsonArray &messages, const QString &live, int columns, bool expanded,
+                        const QSet<int> &toggled) {
     Output out{columns, {}};
-    QVector<QJsonObject> steps;
+    QVector<int> steps;
     int tools = 0, failures = 0;
     auto flushSteps = [&] {
         if (steps.isEmpty()) return;
-        QString summary = tools ? QString("工具 × %1").arg(tools) : QString("处理过程");
+        const int group = steps.first();
+        const bool open = expanded != toggled.contains(group);
+        QString summary = open ? "▾ " : "▸ ";
+        summary += tools ? QString("工具 × %1").arg(tools) : QString("处理过程");
         if (failures) summary += QString(" · %1 次失败").arg(failures);
-        summary += expanded ? " · Ctrl+R 收起" : " · Ctrl+R 展开";
-        out.add(summary, failures ? Tone::Warning : Tone::Muted);
-        if (expanded) {
-            for (const auto &step : steps) {
+        const QString click = open ? " · 点击收起" : " · 点击展开";
+        const QString all = expanded ? " · Ctrl+R 收起全部" : " · Ctrl+R 展开全部";
+        if (cells::width(summary + click) <= columns) summary += click;
+        if (cells::width(summary + all) <= columns) summary += all;
+        if (cells::width(summary) > columns) summary = cells::fit(summary, columns, true);
+        out.rows.append(Line{summary, failures ? Tone::Warning : Tone::Muted, group});
+        if (open) {
+            for (int index : steps) {
+                const auto step = messages.at(index).toObject();
                 const auto text = step.value("content").toString();
                 if (step.value("role").toString() == "tool") {
                     out.add(step.value("meta").toObject().value("name").toString("工具"),
@@ -98,17 +114,17 @@ QVector<Line> chatLines(const QJsonArray &messages, const QString &live, int col
         steps.clear();
         tools = failures = 0;
     };
-    for (const auto &value : messages) {
-        const auto message = value.toObject();
+    for (int index = 0; index < messages.size(); ++index) {
+        const auto message = messages.at(index).toObject();
         const auto meta = message.value("meta").toObject();
         if (meta.value("workflow_internal").toBool()) continue;
         const QString role = message.value("role").toString(), text = message.value("content").toString();
         if (role == "tool") {
             ++tools;
             if (toolFailed(text)) ++failures;
-            steps.append(message);
+            steps.append(index);
         } else if (role == "assistant" && !meta.value("tool_calls").toArray().isEmpty()) {
-            if (!text.isEmpty()) steps.append(message);
+            if (!text.isEmpty()) steps.append(index);
         } else if (role == "user") {
             flushSteps();
             out.gap();

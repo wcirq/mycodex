@@ -19,6 +19,8 @@ Fullscreen::Fullscreen(RpcClient &client, const QString &modelOverride)
     const auto background = qEnvironmentVariable("COLORFGBG").section(';',-1).toInt();
     s_.light = background == 7 || background == 15;
     connect(&client_, &RpcClient::eventReceived, this, &Fullscreen::onEvent);
+    copyHint_.setSingleShot(true);
+    connect(&copyHint_, &QTimer::timeout, this, [this]() { dirty_ = true; });
     // Events can arrive in the middle of a synchronous RPC. Refresh only after
     // returning to the event loop, coalescing messages from the same step.
     reload_.setSingleShot(true);
@@ -169,6 +171,9 @@ void Fullscreen::select(int index) {
     setPending({});
     drafts_.insert(oldKey,{s_.input,s_.cursor});
     s_.current = index;
+    s_.navTop = -1;
+    s_.toggled.clear();
+    s_.anchorGroup = -1;
     s_.nav = false;
     s_.filter.clear();
     s_.page = Page::Chat;
@@ -244,7 +249,11 @@ void Fullscreen::showHelp() {
         {"Enter          发送或补充任务     Ctrl+J  换行"},
         {"← → / Home / End  移动光标        Ctrl+U  清空输入"},
         {"↑↓ / PgUp / PgDn  滚动与翻页      Ctrl+R  展开或折叠工具过程"},
-        {"Ctrl+C         停止当前任务，当前会话空闲时退出"},
+        {"鼠标操作",Tone::Accent},
+        {"单击项目、对话或底部模型名切换，点击工具摘要单独展开或收起"},
+        {"滚轮滚动所在区域，点击输入框定位光标"},
+        {"拖选后按 Ctrl+C、右键或点击底部复制，Esc 取消选区"},
+        {"Ctrl+C         无选区时停止当前任务，当前会话空闲时退出"},
         {"Esc            返回对话或收起建议，保留草稿"},
         {}, {"命令   输入 / 后用 ↑↓ 选择，Tab 补全",Tone::Accent}
     };
@@ -458,7 +467,7 @@ void Fullscreen::submit() {
         s_.light = !s_.light;
         notice(!s_.color ? "NO_COLOR 已禁用颜色" : s_.light ? "已切换到浅色" : "已切换到深色");
     } else if (value == "/steps") {
-        s_.expanded = !s_.expanded;
+        s_.toggleSteps();
         notice(s_.expanded ? "已展开工具过程" : "已折叠工具过程");
     } else if (value == "/capabilities") {
         const auto reply = client_.call("getCapabilityConfig");
@@ -560,6 +569,12 @@ void Fullscreen::insertText(const QString &text) {
 
 void Fullscreen::key(int code, const QString &text) {
     dirty_ = true;
+    copyHint_.stop();
+    if (selection_.active() || downX_ >= 0) {
+        if (code == 3 && selection_.active()) { copySelection(); return; }
+        clearSelection();
+        if (code == 27) return;
+    }
     if (code == 3) {
         if (s_.active) stop();
         else loop_.quit();
@@ -574,6 +589,7 @@ void Fullscreen::key(int code, const QString &text) {
         return code == Home ? 0 : code == End ? last : qBound(0,index+jump,last);
     };
     if (s_.nav) {
+        s_.navTop = -1;
         const auto rows = s_.navigation();
         if (code == 27 || code == 9 || code == 11) {
             s_.nav = false;
@@ -619,6 +635,7 @@ void Fullscreen::key(int code, const QString &text) {
         }
     }
     if (code == 9 || code == 11) { // Tab / Ctrl+K
+        s_.navTop = -1;
         s_.nav = true;
         s_.filter.clear();
         s_.navIndex = qMax(0,s_.current);
@@ -640,7 +657,7 @@ void Fullscreen::key(int code, const QString &text) {
         if (code == 16) { showModels(); return; }
         if (code == Help) { showHelp(); return; }
         if (code == 18) {
-            s_.expanded = !s_.expanded;
+            s_.toggleSteps();
             notice(s_.expanded ? "已展开工具过程" : "已折叠工具过程");
             return;
         }

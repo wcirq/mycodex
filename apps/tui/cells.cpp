@@ -196,6 +196,20 @@ QStringList wrap(const QString &text, int columns) {
     return lines;
 }
 
+std::pair<qsizetype, qsizetype> columnRange(const QString &plain, int first, int last) {
+    if (last < first) return {};
+    int column = 0;
+    qsizetype begin = 0, end = 0;
+    scan(plain, [&](QStringView cluster, int span) {
+        if (span < 0 || column > last) return false;
+        column += span;
+        end += cluster.size();
+        if (column <= first) begin = end;
+        return true;
+    });
+    return {begin, end};
+}
+
 int previous(const QString &text, int utf16pos) {
     if (utf16pos <= 0 || text.isEmpty()) return 0;
     const int pos = int(qMin<qsizetype>(text.size(), utf16pos));

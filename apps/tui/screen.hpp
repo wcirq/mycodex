@@ -1,5 +1,6 @@
 #pragma once
 #include "transcript.hpp"
+#include "selection.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -31,6 +32,7 @@ struct ChatLayout {
     QVector<Line> lines;
     int columns = 0;
     bool expanded = false;
+    QSet<int> toggled;
 };
 
 struct View {
@@ -38,6 +40,9 @@ struct View {
     QVector<Model> models;
     QJsonArray messages;
     ChatLayout history;
+    QSet<int> toggled;
+    int anchorGroup = -1, anchorRow = 0, navTop = -1;
+    int lastChatLimit = -1;
     QJsonObject pending;
     QVector<Line> report;
     QString reportTitle, input, live, status, filter, provider, runningProvider;
@@ -53,11 +58,30 @@ struct View {
     bool question() const { return pending.value("name") == "ask_user"; }
     QVector<int> navigation() const;
     QVector<Command> suggestions() const;
+    void toggleSteps(int group = -1, int row = 0);
+};
+
+enum class Action {
+    None, Entry, Navigation, NewChat, Back, Models, Model, Steps, Editor, Help, Commands, Completion, Latest
+};
+
+// Screen-relative cells, generated alongside the text rather than inferred from it.
+struct Hit {
+    Action action = Action::None;
+    int x = 0, y = 0, width = 0, index = -1;
+    QString value;
 };
 
 struct Frame {
     QStringList rows;
+    QVector<Hit> hits;
+    QHash<int,SourceRow> sources;
     int columns = 0, cursorX = -1, cursorY = -1;
+    int rail = 0, navStart = 0, navSpace = 0, scrollLimit = 0;
+    bool fromTop = false;
+    Hit hitAt(int x, int y) const;
+    Selection selectionAt(int x, int y) const;
+    void showHint(const QString &text, bool light, bool color);
     QString changes(const Frame &previous) const;
 };
 
