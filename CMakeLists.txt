@@ -43,8 +43,16 @@ add_executable(workbenchd apps/backend/main.cpp apps/backend/rpc_service.cpp app
     apps/backend/background_job_manager.cpp apps/backend/background_job_manager.hpp)
 target_link_libraries(workbenchd PRIVATE workbench_core)
 
-add_executable(workbench apps/cli/main.cpp apps/tui/fullscreen.cpp apps/tui/fullscreen.hpp)
-target_link_libraries(workbench PRIVATE workbench_client)
+add_library(workbench_tui_view
+    apps/tui/cells.cpp apps/tui/cells.hpp
+    apps/tui/transcript.cpp apps/tui/transcript.hpp
+    apps/tui/screen.cpp apps/tui/screen.hpp)
+target_include_directories(workbench_tui_view PUBLIC apps/tui)
+target_link_libraries(workbench_tui_view PUBLIC Qt6::Core)
+
+add_executable(workbench apps/cli/main.cpp apps/tui/fullscreen.cpp apps/tui/fullscreen.hpp
+    apps/tui/terminal.cpp)
+target_link_libraries(workbench PRIVATE workbench_client workbench_tui_view)
 
 add_executable(workbench-desktop apps/desktop/main.cpp apps/desktop/backend_client.cpp apps/desktop/backend_client.hpp
     apps/desktop/theme.cpp apps/desktop/theme.hpp
@@ -63,6 +71,9 @@ target_link_libraries(workbench-progress PRIVATE workbench_client Qt6::Widgets)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(workbench-tui-screen-test tests/tui_screen_test.cpp)
+    target_link_libraries(workbench-tui-screen-test PRIVATE workbench_tui_view)
+    add_test(NAME workbench-tui-screen COMMAND workbench-tui-screen-test)
     add_executable(workbench-tests tests/core_test.cpp)
     target_link_libraries(workbench-tests PRIVATE workbench_core)
     add_test(NAME workbench-core COMMAND workbench-tests)

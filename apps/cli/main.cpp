@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (command == "tui") {
-        tui::Fullscreen screen(client);
+        tui::Fullscreen screen(client, modelOverride);
         return screen.run();
     }
     bool ok = false;

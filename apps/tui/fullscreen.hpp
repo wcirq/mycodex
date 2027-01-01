@@ -1,16 +1,12 @@
 #pragma once
 
+#include "screen.hpp"
 #include <rpc_client.hpp>
-
 #include <QEventLoop>
-#include <QJsonArray>
-#include <QJsonObject>
 #include <QTimer>
 #ifndef Q_OS_WIN
 #include <termios.h>
 #endif
-
-class QSocketNotifier;
 
 namespace tui {
 
@@ -18,58 +14,62 @@ namespace tui {
 class Fullscreen final : public QObject {
     Q_OBJECT
 public:
-    explicit Fullscreen(RpcClient &client);
+    explicit Fullscreen(RpcClient &client, const QString &modelOverride = {});
     ~Fullscreen() override;
     int run();
+
 private:
-    void refreshNavigation();
+    enum Key { Up = 1001, Down, Left, Right, Home, End, Delete, PageUp, PageDown, Help };
+    struct Draft { QString text; int cursor = 0; };
+    void onEvent(const QString &name, const QJsonObject &data);
+    void refreshNavigation(const QString &focusKey = {});
     void select(int index);
     void refreshMessages();
     void refreshActive();
+    void refreshModels();
+    void setPending(const QJsonObject &pending);
+    void notice(const QString &text, bool error = false);
+    bool succeeded(const QJsonObject &reply);
     void showWorkflow(const QString &mode);
+    void showHelp();
+    void showModels();
+    bool chooseModel(int index);
+    bool newSession(bool withInput);
+    void stop();
     void submit();
-    void key(int code, QChar character = {});
+    void approve(QChar choice);
+    void setInput(const QString &text, int cursor = -1);
+    void insertText(const QString &text);
+    void key(int code, const QString &text = {});
     void draw();
     void write(const QString &value);
-    QString fit(const QString &value, int width) const;
     int terminalWidth() const;
     int terminalHeight() const;
     void consumeByte(char byte);
 
     RpcClient &client_;
     QEventLoop loop_;
-    QTimer poll_;
-    QTimer activeRefresh_;
-    QJsonArray projects_;
-    struct Entry { QString title; QString projectId; QString sessionId; bool project = false; };
-    QVector<Entry> entries_;
-    QVector<QString> conversation_;
-    QString projectId_;
-    QString sessionId_;
-    QString turnId_;
-    QString providerId_;
-    QString input_;
-    QString live_;
-    QString status_;
-    QJsonObject pending_;
-    int selection_ = 0;
-    int scroll_ = 0;
-    bool navFocus_ = false;
+    QTimer poll_, activeRefresh_, reload_;
+    View s_;
+    Frame previous_;
+    QHash<QString, Draft> drafts_;
+    QHash<QString, QString> modelChoices_;
+    QString defaultProvider_, projectId_, sessionId_, turnId_;
+    Draft beforeQuestion_;
     bool dirty_ = true;
-    bool active_ = false;
     bool screenEntered_ = false;
-    int calls_ = 0;
-    QByteArray utf8_;
-    QByteArray escape_;
+    bool approvalVisible_ = false;
 #ifdef Q_OS_WIN
     void *inputHandle_ = nullptr;
     void *outputHandle_ = nullptr;
     unsigned long originalInputMode_ = 0;
     unsigned long originalOutputMode_ = 0;
 #else
-    int originalFlags_ = 0;
+    QTimer escapeTimer_;
+    QByteArray utf8_, escape_, paste_;
+    bool pasting_ = false;
+    int originalFlags_ = -1;
     ::termios *originalTermios_ = nullptr;
-    QSocketNotifier *notifier_ = nullptr;
 #endif
 };
 

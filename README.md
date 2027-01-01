@@ -77,7 +77,24 @@ TUI、桌面程序和后端程序须放在同一目录，并能加载 Qt 动态�
 
 Windows 便携目录附带 `WORKFLOW-DESIGN.md`、`WORKFLOW-VISUALIZATION.md`、`CAPABILITIES-AND-FLOW.md` 和 `IPC-EVENTS.md`，可离线查看设计、使用说明、能力配置及接口。
 
-全屏 TUI：在程序目录执行 `workbench tui`，或双击 `Open-TUI.cmd`。`Tab` 切换项目导航与输入框，方向键选择项目/会话，`Ctrl+N` 新建会话，`Enter` 发送或补充任务，`Ctrl+C` 停止当前任务（空闲时退出）。输入 `/project <目录>` 添加项目，`/models` 查看连接，`/model <模型连接 ID>` 切换模型，`/flow` 查看工作流，`/flow tools` 查看可用工具，`/flow trace` 查看当前会话最近一轮的实际路径，`/capabilities` 查看能力，`/help` 查看快捷键。待审批时按 `1` 仅批准一次、`2` 本轮批准同程序、`3` 本会话批准同程序、`4` 本会话一般操作免审批、`0` 拒绝；卡片显示原因、命令和目标。全屏模式需要真实终端，重定向输入输出时请使用下列命令式 CLI。
+### 全屏 TUI
+
+在真实终端执行 `workbench tui`，或双击 `Open-TUI.cmd`。首次使用时输入 `/project <目录>`，例如 `/project D:\projects\demo`。选中项目后直接发送任务会创建新会话。重定向输入输出时请使用下方的命令式 CLI。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 浏览、查找项目或会话 | `Tab` 或 `Ctrl+K` 打开导航，输入名称或路径筛选，`↑↓` 选择，`Enter` 打开 |
+| 切换布局和主题 | 96 列起显示侧栏，`Ctrl+B` 隐藏或显示。窄屏时导航占用整页。`/theme` 切换深浅色，设置 `NO_COLOR` 可关闭配色 |
+| 选择模型 | `Ctrl+P` 或 `/models`，选择后按 `Enter` 用于下一轮，也可以输入 `/model <连接 ID>` |
+| 编辑输入 | `←` `→` `Home` `End` 移动光标，`Ctrl+J` 换行，`Ctrl+U` 清空。切换会话保留草稿，退出程序后清空 |
+| 新建、发送、补充 | `Ctrl+N` 新建会话，`Enter` 发送或补充当前任务 |
+| 阅读过程 | `↑↓` 逐行滚动，`PgUp` / `PgDn` 翻页，`Ctrl+R` 展开或收起工具过程 |
+| 命令与帮助 | 输入 `/` 查看建议，`Tab` 补全，`F1` 或 `/help` 打开帮助，`Esc` 返回 |
+| 刷新、停止、退出 | `Ctrl+L` 刷新，`Ctrl+C` 停止当前任务，当前会话空闲时退出 |
+
+`/flow` 查看工作流，`/flow tools` 查看可用工具，`/flow trace` 查看最近一轮的实际路径，`/capabilities` 查看能力。
+
+导航中的 `*` 表示正在运行，`!` 表示等待回答或审批。审批时可翻页查看风险原因、完整命令、目标和文件变更。按 `0` 拒绝、`1` 批准一次。允许扩大范围的操作还会显示 `2` 本轮、`3` 本会话、`4` 本会话一般操作免审批。以屏幕列出的范围为准，关键文件破坏性操作仍需三次确认。
 
 ```text
 workbench model add openai MyAPI https://example.com/v1 my-model MY_API_KEY
