@@ -64,6 +64,15 @@ inline Glyph glyph(const QString &name) {
         p.cubicTo(20,1.2,22.8,4,20.8,6);
         p.lineTo(12.2,14.6); p.closeSubpath();
         line(16.4,4.8,19.2,7.6);
+    } else if (name == "rename") {
+        p.moveTo(4,16); p.lineTo(15.8,4.2); p.quadTo(17.8,2.2,19.8,4.2);
+        p.quadTo(21.8,6.2,19.8,8.2); p.lineTo(8,20); p.lineTo(3,21); p.closeSubpath();
+        line(14.5,5.5,18.5,9.5); line(12,20.5,21,20.5);
+    } else if (name == "trash") {
+        line(3,6,21,6); p.moveTo(9,6); p.lineTo(9,3); p.lineTo(15,3); p.lineTo(15,6);
+        p.moveTo(5.5,6); p.lineTo(6.5,19); p.quadTo(6.5,21,8.5,21);
+        p.lineTo(15.5,21); p.quadTo(17.5,21,17.5,19); p.lineTo(18.5,6);
+        line(10,10,10,17); line(14,10,14,17);
     } else if (name == "search") {
         circle(10.5,10.5,7.2);
         line(15.8,15.8,21,21);

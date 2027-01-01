@@ -12,6 +12,8 @@
 #include <QAction>
 #include <QComboBox>
 #include <QClipboard>
+#include <QContextMenuEvent>
+#include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -22,6 +24,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QInputDialog>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -30,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QPainter>
 #include <QPalette>
+#include <QPointer>
 #include <QPushButton>
 #include <QSet>
 #include <QSqlDatabase>
@@ -43,7 +47,9 @@
 #include <QTableWidget>
 #include <QThread>
 #include <QTextBrowser>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextLayout>
 #include <QTreeWidget>
 #include <QUrl>
 
@@ -52,6 +58,14 @@
 #include <cstdlib>
 #include <cmath>
 #include <functional>
+
+// Intercept file URLs so the offscreen test never starts a real file manager.
+class ProjectFolderReceiver final : public QObject {
+    Q_OBJECT
+public:
+    QUrl opened;
+    Q_INVOKABLE void record(const QUrl &url) { opened = url; }
+};
 
 namespace {
 void check(bool condition, const char *message) {
@@ -397,6 +411,50 @@ int main(int argc, char **argv) {
     app.processEvents();
     mark("mainwindow");
     capture(&window,"welcome");
+    {
+        auto *input = window.findChild<QPlainTextEdit *>("composer");
+        check(input && input->isVisible() && input->toPlainText().isEmpty(), "empty composer is visible");
+        window.activateWindow();
+        input->setFocus();
+        check(waitUntil([&] { return input->hasFocus(); }), "composer receives input method focus");
+        const auto placeholder = input->placeholderText();
+        check(!placeholder.isEmpty(), "empty composer offers a prompt");
+        const auto preedit = [&](const QString &pinyin) {
+            QInputMethodEvent event(pinyin, {});
+            QApplication::sendEvent(input, &event);
+            app.processEvents();
+            check(input->textCursor().block().layout()->preeditAreaText() == pinyin
+                      && input->toPlainText().isEmpty() && requests == 0,
+                  "IME preedit stays in the layout without committing or submitting a draft");
+            check(input->placeholderText() == (pinyin.isEmpty() ? placeholder : QString()),
+                  "preedit hides the prompt and cancelling restores it");
+        };
+        preedit("ni");
+        preedit("nihao");
+        capture(input->parentWidget(), "composer-ime");
+        preedit({});
+        preedit("nihao");
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("你好"));
+        QApplication::sendEvent(input, &commit);
+        app.processEvents();
+        check(input->toPlainText() == QStringLiteral("你好") && requests == 0,
+              "committing a Chinese candidate only fills the draft");
+        QInputMethodEvent nextWord(QStringLiteral("shi"), {});
+        QApplication::sendEvent(input, &nextWord);
+        auto *send = window.findChild<QPushButton *>("sendButton");
+        check(send && send->isEnabled(), "send control available for an existing draft");
+        send->click();
+        app.processEvents();
+        check(input->toPlainText() == QStringLiteral("你好") && requests == 0,
+              "send cannot submit a partial draft while the next word is being composed");
+        QInputMethodEvent cancel;
+        QApplication::sendEvent(input, &cancel);
+        input->clear();
+        app.processEvents();
+        check(input->toPlainText().isEmpty() && input->placeholderText() == placeholder,
+              "clearing a committed candidate restores the original prompt");
+    }
     auto *menu=window.findChild<QMenu *>("appSettingsMenu");
     check(menu,"settings menu exists");
     for (auto *a:menu->actions())
@@ -405,6 +463,8 @@ int main(int argc, char **argv) {
     auto *tree=window.findChild<QTreeWidget *>("navigation");
     check(filter && tree && tree->topLevelItemCount()>0,"session filter available");
     filter->setText("missing_search_fixture"); check(tree->topLevelItem(0)->isHidden(),"filter hides unmatched projects");
+    filter->setText(QDir::toNativeSeparators(QFileInfo(projectPath).canonicalFilePath()));
+    check(!tree->topLevelItem(0)->isHidden(),"filter matches native project paths");
     filter->setText("项目结构"); check(!tree->topLevelItem(0)->isHidden(),"filter finds conversation by title");
     filter->clear();
     auto *textOnlyScreenshot = window.findChild<QPushButton *>("screenshotButton");
@@ -738,12 +798,15 @@ int main(int argc, char **argv) {
             auto *answerPage = fullCallDialog ? fullCallDialog->findChild<QPlainTextEdit *>("modelCallResponse") : nullptr;
             auto *requestPage = fullCallDialog ? fullCallDialog->findChild<QPlainTextEdit *>("modelCallRequestBody") : nullptr;
             auto *beautify = fullCallDialog ? fullCallDialog->findChild<QPushButton *>("modelCallBeautifyButton") : nullptr;
-            auto *showRaw = fullCallDialog ? fullCallDialog->findChild<QPushButton *>("modelCallShowRawButton") : nullptr;
             auto *copyRaw = fullCallDialog ? fullCallDialog->findChild<QPushButton *>("modelCallCopyRawButton") : nullptr;
             check(fullCallDialog && fullCallDialog->isVisible() && callTabs && callTabs->count() == 4
                       && systemPage && questionPage && answerPage && requestPage
-                      && beautify && showRaw && copyRaw,
+                      && beautify && copyRaw,
                   "full model call opens four readable detail pages");
+            check(!fullCallDialog->findChild<QPushButton *>("modelCallShowRawButton"),
+                  "one toggle handles both beautify and restore");
+            const auto originalQuestion = questionPage->toPlainText();
+            const auto originalAnswer = answerPage->toPlainText();
             check(systemPage->toPlainText().contains(systemSentinel)
                       && questionPage->toPlainText().contains(QStringLiteral("帮我梳理一下这个项目的结构，应该从哪里开始阅读？"))
                       && answerPage->toPlainText().contains("checking workspace")
@@ -758,13 +821,23 @@ int main(int argc, char **argv) {
                 }
                 check(false, "model call tab exists");
             };
+            const auto toggleReady = [&](bool formatted) {
+                return beautify->isVisible() && beautify->isEnabled()
+                       && beautify->text() == (formatted ? QStringLiteral("还原") : QStringLiteral("美化"));
+            };
+            const auto restorePage = [&](QPlainTextEdit *original, const QString &expected) {
+                check(toggleReady(true), "the active formatted page offers restore");
+                beautify->click();
+                app.processEvents();
+                check(original->isVisible() && original->toPlainText() == expected && toggleReady(false),
+                      "restore recovers the exact original and re-enables beautify on the same button");
+            };
             const auto previewPage = [&](QPlainTextEdit *original) {
-                check(original->isVisible() && beautify->isEnabled() && !showRaw->isEnabled(),
-                      "each text page starts in its own original view");
+                check(original->isVisible() && toggleReady(false), "the current page is in its original view");
                 beautify->click();
                 app.processEvents();
                 auto *preview = fullCallDialog->findChild<QTextBrowser *>(original->objectName() + "Preview");
-                check(preview && preview->isVisible() && !original->isVisible() && showRaw->isEnabled(),
+                check(preview && preview->isVisible() && !original->isVisible() && toggleReady(true),
                       "beautify previews the active page and offers the original");
                 return preview;
             };
@@ -791,30 +864,32 @@ int main(int argc, char **argv) {
             copyCurrent->click();
             check(QGuiApplication::clipboard()->text() == rendered, "copy current page copies the active preview");
             selectCallTab(QStringLiteral("系统提示词"));
-            check(systemPreview->isVisible() && showRaw->isEnabled(), "switching back retains the Markdown preview");
-            showRaw->click();
-            check(systemPage->isVisible() && systemPage->toPlainText() == modelSnapshot.value("systemPrompt").toString()
-                      && beautify->isEnabled(), "show original restores the recorded system prompt");
+            check(systemPreview->isVisible() && toggleReady(true), "switching back retains the Markdown preview");
+            restorePage(systemPage, modelSnapshot.value("systemPrompt").toString());
+            previewPage(systemPage);
+            restorePage(systemPage, modelSnapshot.value("systemPrompt").toString());
             selectCallTab(QStringLiteral("模型返回"));
-            check(answerPreview->isVisible() && showRaw->isEnabled(),
+            check(answerPreview->isVisible() && toggleReady(true),
                   "restoring the system prompt leaves the response preview untouched");
+            restorePage(answerPage, originalAnswer);
+            selectCallTab(QStringLiteral("请求消息"));
+            check(questionPreview->isVisible(), "the message preview survives restores on other tabs");
+            restorePage(questionPage, originalQuestion);
             selectCallTab(QStringLiteral("原始请求"));
-            check(requestPage->toPlainText().contains('\n')
+            check(requestPage->isVisible() && requestPage->toPlainText().contains('\n')
                       && requestPage->lineWrapMode() == QPlainTextEdit::WidgetWidth
-                      && showRaw->isEnabled(),
+                      && toggleReady(true),
                   "complete JSON opens pretty printed with long-line wrapping");
-            showRaw->click();
-            check(requestPage->toPlainText() == modelSnapshot.value("requestBodyText").toString()
-                      && beautify->isEnabled(),
-                  "raw request toggle preserves the exact submitted JSON text");
+            restorePage(requestPage, modelSnapshot.value("requestBodyText").toString());
             beautify->click();
             check(QJsonDocument::fromJson(requestPage->toPlainText().toUtf8()).object() == submittedRequests.at(0)
-                      && requestPage->toPlainText().contains('\n'),
+                      && requestPage->toPlainText().contains('\n') && toggleReady(true),
                   "beautify button restores indented valid JSON");
             capture(fullCallDialog, "call-json");
             copyRaw->click();
             check(QGuiApplication::clipboard()->text() == modelSnapshot.value("requestBodyText").toString(),
                   "copy raw request keeps the original payload while pretty view is visible");
+            restorePage(requestPage, modelSnapshot.value("requestBodyText").toString());
             fullCallDialog->close();
             app.processEvents();
             historyCanvas->scene()->clearSelection();
@@ -1097,7 +1172,7 @@ int main(int argc, char **argv) {
 
     // A running turn must not turn another project's composer into a steer box.
     // The second project must run concurrently while the first model response is held.
-    const QString secondProjectPath = temp.path() + "/second-project";
+    const QString secondProjectPath = temp.path() + "/第二项目 #2";
     check(QDir().mkpath(secondProjectPath), "create second temporary project directory");
     const QJsonObject secondProjectReply = backend.call("addProject", {{"path", secondProjectPath},
         {"name", "Isolated project B"}});
@@ -1139,6 +1214,59 @@ int main(int argc, char **argv) {
     app.processEvents();
     check(sendButton->isEnabled() && sendButton->text() == QStringLiteral("发送"),
           "new project B conversation remains sendable while A runs");
+    {
+        ProjectFolderReceiver receiver;
+        QDesktopServices::setUrlHandler("file", &receiver, "record");
+        const auto checkFolderMenu = [&](const QString &id, bool projectRow, const QString &path) {
+            auto *conversation = sessionItem(navigation, id);
+            check(conversation && conversation->parent(), "project context target exists");
+            auto *target = projectRow ? conversation->parent() : conversation;
+            if (id == sessionId && projectRow)
+                check(target->toolTip(0).contains("运行中"), "active project has status appended to tooltip");
+            navigation->scrollToItem(target);
+            const auto point = navigation->visualItemRect(target).center();
+            check(navigation->itemAt(point) == target, "context menu targets the visible project or session");
+            auto *viewport = navigation->viewport();
+            const auto globalPoint = viewport->mapToGlobal(point);
+            QMouseEvent press(QEvent::MouseButtonPress, point, globalPoint, Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, point, globalPoint, Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(viewport, &press);
+            QApplication::sendEvent(viewport, &release);
+            const QString expected = QFileInfo(path).canonicalFilePath();
+            receiver.opened = QUrl();
+            QGuiApplication::clipboard()->clear();
+            bool inspected = false;
+            QTimer::singleShot(0, &crossProjectWindow, [&] {
+                QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!popup) popup = crossProjectWindow.findChild<QMenu *>("navigationMenu");
+                check(popup && popup->isVisible(), "navigation context menu is visible");
+                auto *open = popup->findChild<QAction *>("openProjectFolderAction");
+                auto *copyPath = popup->findChild<QAction *>("copyProjectPathAction");
+                check(open && open->isEnabled() && copyPath && copyPath->isEnabled(),
+                      "project and session menus offer open folder and copy path");
+                if (projectRow && id == sessionId) capture(popup.data(), "project-menu");
+                copyPath->trigger();
+                open->trigger();
+                if (popup) popup->close();
+                inspected = true;
+            });
+            QContextMenuEvent context(QContextMenuEvent::Mouse, point, globalPoint);
+            QApplication::sendEvent(viewport, &context);
+            check(waitUntil([&] { return inspected; }), "project folder actions triggered");
+            app.processEvents();
+            check(QGuiApplication::clipboard()->text() == QDir::toNativeSeparators(expected),
+                  "copy path uses the clicked project directory without tooltip status");
+            check(receiver.opened.isLocalFile() && QDir::cleanPath(receiver.opened.toLocalFile()) == expected,
+                  "open folder uses the clicked project local URL");
+            check(navigation->currentItem() && navigation->currentItem() == sessionItem(navigation, secondSessionId),
+                  "project folder actions leave the selected conversation unchanged");
+        };
+        checkFolderMenu(sessionId, true, projectPath);
+        checkFolderMenu(sessionId, false, projectPath);
+        checkFolderMenu(secondSessionId, true, secondProjectPath);
+        QDesktopServices::unsetUrlHandler("file");
+        composer->setFocus();
+    }
     const QString secondPrompt = QStringLiteral("ISOLATED_PROJECT_B_PROMPT: inspect this new project");
     QEventLoop concurrentLoop;
     bool activeCompleted = false, secondStarted = false, secondCompleted = false;
@@ -1409,3 +1537,5 @@ int main(int argc, char **argv) {
     mark("approval scopes UI inspected");
     return 0;
 }
+
+#include "workflow_desktop_test.moc"

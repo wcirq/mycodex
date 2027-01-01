@@ -1212,12 +1212,9 @@ void WorkflowEditor::showModelCallDialog() {
     auto *loadMore = new QPushButton(QStringLiteral("加载更多"), dialog);
     loadMore->setObjectName("modelCallLoadMoreButton");
     footer->addWidget(loadMore);
-    auto *beautify = new QPushButton(QStringLiteral("美化"), dialog);
-    beautify->setObjectName("modelCallBeautifyButton");
-    footer->addWidget(beautify);
-    auto *showRaw = new QPushButton(QStringLiteral("查看原文"), dialog);
-    showRaw->setObjectName("modelCallShowRawButton");
-    footer->addWidget(showRaw);
+    auto *formatToggle = new QPushButton(dialog);
+    formatToggle->setObjectName("modelCallBeautifyButton");
+    footer->addWidget(formatToggle);
     auto *copyRaw = new QPushButton(QStringLiteral("复制原始请求"), dialog);
     copyRaw->setObjectName("modelCallCopyRawButton");
     footer->addWidget(copyRaw);
@@ -1243,17 +1240,20 @@ void WorkflowEditor::showModelCallDialog() {
         copyRaw->setVisible(request && captured);
         copyRaw->setEnabled(request && captured && !incomplete);
         copyRaw->setToolTip(incomplete ? "加载完整请求后可复制原文" : "复制未经格式化的完整请求");
-        beautify->setEnabled(page->available() && !page->formatted() && !incomplete && !tooLarge);
-        beautify->setToolTip(incomplete ? "请先加载完整请求" : tooLarge ? "内容超过 200 万字，暂不在界面中美化。"
-                            : request ? "将完整 JSON 按层级缩进" : "按当前页内容渲染 Markdown 或缩进 JSON");
-        showRaw->setEnabled(page->formatted());
+        const bool formatted = page->formatted();
+        formatToggle->setText(formatted ? "还原" : "美化");
+        formatToggle->setEnabled(formatted || (page->available() && !incomplete && !tooLarge));
+        formatToggle->setToolTip(formatted ? "还原当前页的原文"
+                                 : incomplete ? "请先加载完整请求"
+                                 : tooLarge ? "内容超过 200 万字，暂不在界面中美化。"
+                                 : request ? "将完整 JSON 按层级缩进" : "按当前页内容渲染 Markdown 或缩进 JSON");
         const auto name = tabs->tabText(tabs->currentIndex());
         const auto info = request && captured
             ? QStringLiteral("原始请求已加载 %1 / %2 字").arg(paging->next).arg(paging->total) : name;
         const auto state = incomplete ? QStringLiteral("仍有后续内容")
                          : !page->available() ? QStringLiteral("无可用快照")
                          : tooLarge ? QStringLiteral("超过 200 万字，仅显示原文")
-                         : page->formatted() ? page->formatName() + " 已美化" : QStringLiteral("原文");
+                         : formatted ? page->formatName() + " 已美化" : QStringLiteral("原文");
         pageStatus->setText(info + "  ·  " + state);
     };
     // Retain automatic indentation for small complete requests, independently
@@ -1290,13 +1290,11 @@ void WorkflowEditor::showModelCallDialog() {
         paging->more = page.value("hasMore").toBool();
         refreshRequest();
     });
-    connect(beautify, &QPushButton::clicked, dialog, [dialog, currentPage, updatePageStatus]() {
-        if (!currentPage()->beautify())
+    connect(formatToggle, &QPushButton::clicked, dialog, [dialog, currentPage, updatePageStatus]() {
+        auto *page = currentPage();
+        if (page->formatted()) page->showOriginal();
+        else if (!page->beautify())
             QMessageBox::information(dialog, "无法美化", "原始请求不是有效的 JSON，已保留原文。");
-        updatePageStatus();
-    });
-    connect(showRaw, &QPushButton::clicked, dialog, [currentPage, updatePageStatus]() {
-        currentPage()->showOriginal();
         updatePageStatus();
     });
     connect(copyRaw, &QPushButton::clicked, dialog, [requestPage]() {

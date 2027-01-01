@@ -59,7 +59,8 @@ private:
     void showReview(const QJsonObject &pending);
     void showDetails(const QString &title, const QString &content);
     void addProject();
-    void addSession();
+    void addSession(QString targetProject = {});
+    void openProjectFolder(const QString &id, const QString &path);
     void renameProject(const QString &id, const QString &currentName);
     void changeProjectPath(const QString &id, const QString &currentPath);
     void deleteProject(const QString &id, const QString &name);
@@ -146,7 +147,8 @@ private:
     QPushButton *expandSidebar_ = nullptr;
     QPushButton *modelSettingsButton_ = nullptr;
     QScrollArea *attachmentScroll_ = nullptr;
-    QPlainTextEdit *composer_ = nullptr;
+    class AttachmentComposer;
+    AttachmentComposer *composer_ = nullptr;
     QWidget *attachmentStrip_ = nullptr;
     QLabel *attachmentWarning_ = nullptr;
     QPushButton *attachButton_ = nullptr;

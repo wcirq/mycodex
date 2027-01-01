@@ -17,6 +17,7 @@
 #include <QDialogButtonBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFile>
 #include <QBuffer>
@@ -30,6 +31,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -57,7 +59,9 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTextBrowser>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextLayout>
 #include <QTextOption>
 #include <QTimer>
 #include <QToolButton>
@@ -66,13 +70,33 @@
 #include <QVBoxLayout>
 #include <functional>
 
-namespace {
-class AttachmentComposer final : public QPlainTextEdit {
+class MainWindow::AttachmentComposer final : public QPlainTextEdit {
+    QString hint_;
+    void updateHint() {
+        setPlaceholderText(isComposing() ? QString() : hint_);
+    }
 public:
     using QPlainTextEdit::QPlainTextEdit;
     std::function<void(const QString &)> onFile;
     std::function<void(const QByteArray &)> onImage;
+    void setHint(const QString &hint) {
+        hint_ = hint;
+        updateHint();
+    }
+    bool isComposing() const {
+        // Qt stores uncommitted IME text in the layout, outside the document.
+        const auto *layout = textCursor().block().layout();
+        return layout && !layout->preeditAreaText().isEmpty();
+    }
 protected:
+    void inputMethodEvent(QInputMethodEvent *event) override {
+        QPlainTextEdit::inputMethodEvent(event);
+        updateHint();
+    }
+    void focusOutEvent(QFocusEvent *event) override {
+        QPlainTextEdit::focusOutEvent(event);
+        updateHint();
+    }
     void insertFromMimeData(const QMimeData *source) override {
         if (source->hasUrls()) {
             bool handled = false;
@@ -94,6 +118,8 @@ protected:
         QPlainTextEdit::insertFromMimeData(source);
     }
 };
+namespace {
+constexpr int projectPathRole = Qt::UserRole + 4;
 QString diffText(const QString &before, const QString &after) {
     const QStringList a = before.split('\n'), b = after.split('\n');
     if (a.size() > 400 || b.size() > 400)
@@ -182,7 +208,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     newHint->setAttribute(Qt::WA_TransparentForMouseEvents); createLayout->addStretch(); createLayout->addWidget(newHint);
     leftLayout->addWidget(sessionButton);
     search_=new QLineEdit(left); search_->setObjectName("sessionSearch"); search_->setClearButtonEnabled(true);
-    search_->setPlaceholderText("搜索项目和对话"); search_->setToolTip("筛选项目或会话标题  Ctrl+K");
+    search_->setPlaceholderText("搜索项目、路径或对话"); search_->setToolTip("筛选项目名称、目录路径或会话标题  Ctrl+K");
     search_->setTextMargins(4,0,0,0); search_->setFixedHeight(36);
     auto *searchAction=search_->addAction(WorkbenchIcons::icon("search",chat::muted()),QLineEdit::LeadingPosition);
     searchAction->setObjectName("searchGlyph");
@@ -691,6 +717,9 @@ void MainWindow::applyTheme() {
         QMenu { background:@SURFACE@; color:@TEXT@; border:1px solid @BORDER@; }
         QMenu::item { padding:8px 22px; color:@TEXT@; }
         QMenu::item:selected { background:@SELECTED@; color:#ffffff; }
+        QMenu#navigationMenu { padding:6px 9px; }
+        QMenu#navigationMenu::item { padding:8px 16px 8px 10px; border-radius:5px; }
+        QMenu#navigationMenu::separator { height:1px; background:@LINE@; margin:5px 8px; }
         QToolTip { background:@SURFACE@; color:@TEXT@; border:1px solid @BORDER@; padding:5px; }
         QLabel#projectLabel,QLabel#keyStatus,QLabel#usage,QLabel#taskCount,QLabel#composerHint { color:@MUTED@; }
         QLabel#approvalScopeHint,QLabel#queuedStatus,QLabel#attachmentWarning { color:@NOTICE@; }
@@ -810,7 +839,9 @@ void MainWindow::refreshProjects() {
             + (projectRunning ? QStringLiteral("  · %1").arg(projectRunning) : QString())});
         group->setData(0, Qt::UserRole, projectId);
         group->setData(0, Qt::UserRole + 2, projectName);
-        group->setToolTip(0, project.value("path").toString()
+        const QString path = project.value("path").toString();
+        group->setData(0, projectPathRole, path);
+        group->setToolTip(0, QDir::toNativeSeparators(path)
                             + (projectRunning ? QStringLiteral("\n运行中 %1 个任务").arg(projectRunning) : QString()));
         group->setExpanded(true);
         if (!selected && (projectId == previousProject || previousProject.isEmpty())) selected = group;
@@ -867,12 +898,14 @@ void MainWindow::openCapabilities(bool models) {
 
 void MainWindow::filterNavigation() {
     const auto filter=search_->text().trimmed();
+    const auto pathFilter=QDir::fromNativeSeparators(filter);
     if (!filter.isEmpty()) tabs_->setCurrentIndex(0);
     const QSignalBlocker blocker(navigation_);
     for (int i=0;i<navigation_->topLevelItemCount();++i) {
         auto *g=navigation_->topLevelItem(i);
         const auto name=g->data(0,Qt::UserRole+2).toString();
-        const bool match=filter.isEmpty() || name.contains(filter,Qt::CaseInsensitive);
+        const bool match=filter.isEmpty() || name.contains(filter,Qt::CaseInsensitive)
+            || g->data(0,projectPathRole).toString().contains(pathFilter,Qt::CaseInsensitive);
         bool any=match;
         for (int j=0;j<g->childCount();++j) {
             auto *c=g->child(j);
@@ -1353,7 +1386,7 @@ void MainWindow::updateRunControls() {
     approvalMode_->setEnabled(!projectId_.isEmpty());
     sendButton_->setToolTip(canSteer ? QStringLiteral("立即补充当前任务；下一次模型请求将看到这条指示") : QString());
     cancelButton_->setToolTip(canSteer ? QStringLiteral("停止当前会话的任务") : QString());
-    composer_->setPlaceholderText(canSteer ? "输入要立即加入当前任务的补充或纠正…" : "描述任务，或提出问题…");
+    composer_->setHint(canSteer ? "输入要立即加入当前任务的补充或纠正…" : "描述任务，或提出问题…");
     composerHint_->setText(canSteer ? "Ctrl+Enter 补充" : "Ctrl+Enter 发送");
     updateWelcome();
     updateAttachmentControls();
@@ -1633,46 +1666,85 @@ void MainWindow::addProject() {
     const QString id = request("addProject", {{"path", path}}).toString();
     if (!id.isEmpty()) { projectId_ = id; sessionId_.clear(); refresh(); }
 }
-void MainWindow::addSession() {
-    if (projectId_.isEmpty()) { addProject(); if (projectId_.isEmpty()) return; }
-    search_->clear(); tabs_->setCurrentIndex(0); collapsedProjects_.remove(projectId_);
-    const QString id = request("addSession", {{"projectId", projectId_}, {"title", "新对话"},
+void MainWindow::addSession(QString targetProject) {
+    if (targetProject.isEmpty()) {
+        if (projectId_.isEmpty()) addProject();
+        targetProject = projectId_;
+    }
+    if (targetProject.isEmpty()) return;
+    const QString id = request("addSession", {{"projectId", targetProject}, {"title", "新对话"},
                                                {"providerId", providerCombo_->currentData().toString()}}).toString();
     if (id.isEmpty()) return;
+    const bool changedProject = targetProject != projectId_;
+    projectId_ = targetProject;
     sessionId_ = id;
-    refreshSessions(); refreshMessages(); refreshEvents(); refreshPending(); refreshUsage();
+    search_->clear(); tabs_->setCurrentIndex(0); collapsedProjects_.remove(projectId_);
+    refreshSessions();
+    if (changedProject) { refreshFiles(); refreshSchedules(); }
+    refreshMessages(); refreshEvents(); refreshPending(); refreshUsage(); refreshJobs(); updateRunControls();
     composer_->setFocus();
 }
+void MainWindow::openProjectFolder(const QString &id, const QString &path) {
+    const QFileInfo folder(path);
+    if (folder.isAbsolute() && folder.isDir()) {
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+            QMessageBox::warning(this, "无法打开目录", "未能启动文件管理器。可右键复制项目路径后手动打开。");
+        return;
+    }
+    QMessageBox missing(QMessageBox::Warning, "项目目录不可用",
+                        "目录不存在或无法访问。如果项目已移动，请重新选择目录。",
+                        QMessageBox::Cancel, this);
+    missing.setTextFormat(Qt::PlainText);
+    missing.setInformativeText(QDir::toNativeSeparators(path));
+    auto *choose = missing.addButton("更改项目目录…", QMessageBox::ActionRole);
+    missing.setDefaultButton(QMessageBox::Cancel);
+    missing.exec();
+    if (missing.clickedButton() == choose) changeProjectPath(id, folder.absolutePath());
+}
 void MainWindow::showNavigationMenu(const QPoint &position) {
-    QTreeWidgetItem *item = navigation_->itemAt(position);
+    const auto *item = navigation_->itemAt(position);
     if (!item) return;
+    // The tree can refresh while the popup is open. Capture values only.
     const QString projectId = item->data(0, Qt::UserRole).toString();
     const QString sessionId = item->data(0, Qt::UserRole + 1).toString();
-    QMenu menu(this);
+    const QString name = item->data(0, Qt::UserRole + 2).toString();
+    const auto *group = item->parent() ? item->parent() : item;
+    const QString path = group->data(0, projectPathRole).toString();
+    auto *menu = new QMenu(this);
+    menu->setObjectName("navigationMenu");
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    const auto icon = [](const QString &glyph) { return WorkbenchIcons::icon(glyph,chat::ink()); };
+    if (sessionId.isEmpty())
+        menu->addAction(icon("compose"), "新建会话", this, [this, projectId]{ addSession(projectId); });
+    else
+        menu->addAction(icon("branch"), "分支到新聊天", this, [this, sessionId]{ branchSession(sessionId); });
+    menu->addSeparator();
+#ifdef Q_OS_WIN
+    const auto openLabel = QStringLiteral("在资源管理器中打开");
+#else
+    const auto openLabel = QStringLiteral("在文件管理器中打开");
+#endif
+    auto *open = menu->addAction(icon("folder"), openLabel, this,
+                                 [this, projectId, path]{ openProjectFolder(projectId, path); });
+    open->setObjectName("openProjectFolderAction");
+    auto *copy = menu->addAction(icon("copy"), "复制项目路径", this, [this, path] {
+        QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(path));
+        statusBar()->showMessage("已复制项目路径", 2000);
+    });
+    copy->setObjectName("copyProjectPathAction");
+    copy->setEnabled(!path.isEmpty());
+    menu->addSeparator();
     if (sessionId.isEmpty()) {
-        const QString name = item->data(0, Qt::UserRole + 2).toString();
-        const QString path = item->toolTip(0);
-        QAction *newChat = menu.addAction("新建会话");
-        QAction *rename = menu.addAction("重命名项目");
-        QAction *move = menu.addAction("更改项目目录");
-        menu.addSeparator();
-        QAction *remove = menu.addAction("删除项目记录…");
-        QAction *selected = menu.exec(navigation_->viewport()->mapToGlobal(position));
-        if (selected == newChat) { projectId_ = projectId; addSession(); }
-        else if (selected == rename) renameProject(projectId, name);
-        else if (selected == move) changeProjectPath(projectId, path);
-        else if (selected == remove) deleteProject(projectId, name);
+        menu->addAction(icon("rename"), "重命名项目", this, [this, projectId, name]{ renameProject(projectId, name); });
+        menu->addAction(icon("folderPlus"), "更改项目目录…", this, [this, projectId, path]{ changeProjectPath(projectId, path); });
+        menu->addSeparator();
+        menu->addAction(icon("trash"), "删除项目记录…", this, [this, projectId, name]{ deleteProject(projectId, name); });
     } else {
-        const QString title = item->data(0, Qt::UserRole + 2).toString();
-        QAction *branch = menu.addAction("分支到新聊天");
-        QAction *rename = menu.addAction("重命名会话");
-        menu.addSeparator();
-        QAction *remove = menu.addAction("删除会话…");
-        QAction *selected = menu.exec(navigation_->viewport()->mapToGlobal(position));
-        if (selected == branch) branchSession(sessionId);
-        else if (selected == rename) renameSession(sessionId, title);
-        else if (selected == remove) deleteSession(sessionId, title);
+        menu->addAction(icon("rename"), "重命名会话", this, [this, sessionId, name]{ renameSession(sessionId, name); });
+        menu->addSeparator();
+        menu->addAction(icon("trash"), "删除会话…", this, [this, sessionId, name]{ deleteSession(sessionId, name); });
     }
+    menu->popup(navigation_->viewport()->mapToGlobal(position));
 }
 void MainWindow::renameProject(const QString &id, const QString &currentName) {
     bool accepted = false;
@@ -1889,7 +1961,7 @@ void MainWindow::renderAttachmentStrip() {
     updateAttachmentControls();
 }
 void MainWindow::sendMessage() {
-    if (!sendButton_->isEnabled()) return;
+    if (!sendButton_->isEnabled() || composer_->isComposing()) return;
     const QVector<DraftAttachment> pendingAttachments = stagedAttachments_;
     const QString originalDraftKey = composerSessionKey_;
     const QString entered = composer_->toPlainText().trimmed();

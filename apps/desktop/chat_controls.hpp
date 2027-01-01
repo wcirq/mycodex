@@ -121,6 +121,8 @@ public:
     }
 protected:
     void mousePressEvent(QMouseEvent *event) override {
+        // A context action targets the row under the pointer, not the open chat.
+        if (event->button()==Qt::RightButton) { event->accept(); return; }
         auto *target=itemAt(event->pos());
         if (event->button()==Qt::LeftButton && event->pos().x()<37 && target && !target->parent()
             && target->childCount()>0) {
