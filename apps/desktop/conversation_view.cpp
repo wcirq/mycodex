@@ -111,7 +111,7 @@ void appendMarkdown(QTextCursor &cursor,const QString &text,const QFont &base,bo
 }
 }
 
-ConversationView::ConversationView(QWidget *parent) : QTextBrowser(parent) {
+ConversationView::ConversationView(QWidget *parent, Mode mode) : QTextBrowser(parent), mode_(mode) {
     setObjectName("chatView");
     setAccessibleName("对话记录");
     setOpenLinks(false); setOpenExternalLinks(false);
@@ -137,7 +137,7 @@ ConversationView::ConversationView(QWidget *parent) : QTextBrowser(parent) {
 }
 
 void ConversationView::updateJump() {
-    if (updating_) return;
+    if (updating_ || mode_ == Mode::Preview) return;
     jump_->move((viewport()->width()-jump_->width())/2,viewport()->height()-jump_->height()-8);
     jump_->setVisible(verticalScrollBar()->maximum()-verticalScrollBar()->value()>55);
 }
@@ -232,7 +232,8 @@ void ConversationView::present(const QString &key,QVector<ChatRow> rows,bool pre
     const auto selectedText=selected.selectedText();
     auto *bar=verticalScrollBar();
     const int scroll=bar->value();
-    const bool follow=switched || (!preserve && !selected.hasSelection() && bar->maximum()-scroll<=35);
+    const bool follow=mode_ == Mode::Chat
+        && (switched || (!preserve && !selected.hasSelection() && bar->maximum()-scroll<=35));
     key_=key; dark_=dark;
     updating_=true;
     int common=0;
@@ -271,7 +272,7 @@ void ConversationView::present(const QString &key,QVector<ChatRow> rows,bool pre
 }
 void ConversationView::resizeEvent(QResizeEvent *event) {
     auto *bar=verticalScrollBar();
-    const bool follow=bar->maximum()-bar->value()<=30;
+    const bool follow=mode_ == Mode::Chat && bar->maximum()-bar->value()<=30;
     QTextBrowser::resizeEvent(event);
     if (updating_) return;
     if (event->oldSize().width()!=event->size().width()) {
@@ -356,6 +357,9 @@ void ConversationView::paintEvent(QPaintEvent *event) {
                 const bool first=!b.previous().isValid() || !b.previous().blockFormat().boolProperty(codePanel);
                 const bool last=!b.next().isValid() || !b.next().blockFormat().boolProperty(codePanel);
                 auto panel=rect.adjusted(0,first?-35:-1,0,last?10:1);
+                // Proportional line spacing is outside blockBoundingRect().
+                // Extend the fill through it so multiline code has one background.
+                if (!last) panel.setBottom(layout->blockBoundingRect(b.next()).top()+1);
                 p.drawRoundedRect(panel,10,10);
                 if (!first) p.drawRect(QRectF(panel.topLeft(),QSizeF(panel.width(),11)));
                 if (!last) p.drawRect(QRectF(panel.bottomLeft()-QPointF(0,11),QSizeF(panel.width(),11)));

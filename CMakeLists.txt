@@ -50,6 +50,7 @@ add_executable(workbench-desktop apps/desktop/main.cpp apps/desktop/backend_clie
     apps/desktop/theme.cpp apps/desktop/theme.hpp
     apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
     apps/desktop/model_connection_dialog.cpp apps/desktop/model_connection_dialog.hpp
+    apps/desktop/model_call_page.cpp apps/desktop/model_call_page.hpp
     apps/desktop/conversation_view.cpp apps/desktop/conversation_view.hpp
     apps/desktop/workbench_icons.hpp apps/desktop/chat_controls.hpp
     apps/desktop/workflow_designer.cpp apps/desktop/workflow_designer.hpp
@@ -122,6 +123,7 @@ if(BUILD_TESTING)
         apps/desktop/theme.cpp apps/desktop/theme.hpp
         apps/desktop/capability_dialog.cpp apps/desktop/capability_dialog.hpp
         apps/desktop/model_connection_dialog.cpp apps/desktop/model_connection_dialog.hpp
+        apps/desktop/model_call_page.cpp apps/desktop/model_call_page.hpp
         apps/desktop/conversation_view.cpp apps/desktop/conversation_view.hpp
         apps/desktop/workbench_icons.hpp apps/desktop/chat_controls.hpp
         apps/desktop/workflow_designer.cpp apps/desktop/workflow_designer.hpp

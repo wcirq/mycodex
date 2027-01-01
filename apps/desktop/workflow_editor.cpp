@@ -1,4 +1,5 @@
 #include "workflow_editor.hpp"
+#include "model_call_page.hpp"
 #include "theme.hpp"
 
 #include <QComboBox>
@@ -15,7 +16,6 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
-#include <QJsonParseError>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPainter>
@@ -26,8 +26,6 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabWidget>
-#include <QTextCursor>
-#include <QTextOption>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -1153,6 +1151,7 @@ void WorkflowEditor::showModelCallDialog() {
                                    .arg(snapshot.value("model").toString(item.value("model").toString()))
                                    .arg(visibleStatus(item.value("status").toString("running"))), dialog);
     heading->setStyleSheet("font-size:17px;font-weight:650;");
+    heading->setTextFormat(Qt::PlainText);
     layout->addWidget(heading);
     auto *summary = new QLabel(QStringLiteral("itemId：%1  ·  连接：%2  ·  协议：%3\n端点：%4")
                                    .arg(itemId,
@@ -1160,64 +1159,60 @@ void WorkflowEditor::showModelCallDialog() {
                                         snapshot.value("providerKind").toString(QStringLiteral("未记录")),
                                         snapshot.value("endpoint").toString(QStringLiteral("未记录"))), dialog);
     summary->setWordWrap(true);
+    summary->setTextFormat(Qt::PlainText);
     summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(summary);
     auto *tabs = new QTabWidget(dialog);
     tabs->setObjectName("modelCallTabs");
     layout->addWidget(tabs, 1);
-    QHash<QWidget *, QPlainTextEdit *> pageEdits;
-    const auto addPage = [tabs, &pageEdits](const QString &title, const QString &objectName, const QString &content) {
-        auto *page = new QWidget(tabs);
-        auto *pageLayout = new QVBoxLayout(page);
-        pageLayout->setContentsMargins(0, 8, 0, 0);
-        auto *editor = new QPlainTextEdit(page);
-        editor->setObjectName(objectName);
-        editor->setReadOnly(true);
-        editor->setPlainText(content);
-        pageLayout->addWidget(editor);
+    using Kind = ModelCallPage::Kind;
+    using Section = ModelCallPage::Section;
+    using Style = ModelCallPage::Style;
+    const auto addPage = [tabs](const QString &title, const QString &name,
+                                QList<Section> sections, Kind kind = Kind::Document) {
+        auto *page = new ModelCallPage(name, std::move(sections), kind, tabs);
         tabs->addTab(page, title);
-        pageEdits.insert(page, editor);
-        return editor;
+        return page;
     };
+    const auto currentPage = [tabs]() { return static_cast<ModelCallPage *>(tabs->currentWidget()); };
     const QString unavailable = QStringLiteral("当时未记录系统提示词和完整请求。无法从当前项目配置还原这次调用。");
-    addPage(QStringLiteral("系统提示词"), QStringLiteral("modelCallSystemPrompt"),
-            captured ? (snapshot.value("systemPrompt").toString().isEmpty()
-                            ? QStringLiteral("本次请求未提供系统提示词。")
-                            : snapshot.value("systemPrompt").toString()) : unavailable);
-    QString messageContent;
+    const auto prompt = snapshot.value("systemPrompt").toString();
+    addPage("系统提示词", "modelCallSystemPrompt",
+            {{{}, !captured ? unavailable : prompt.isEmpty() ? QStringLiteral("本次请求未提供系统提示词。") : prompt}},
+            captured && !prompt.isEmpty() ? Kind::Document : Kind::Unavailable);
+    const auto messageText = [&snapshot](const QString &key) {
+        return snapshot.value(key).toString()
+            + (snapshot.value(key + "Truncated").toBool()
+               ? QStringLiteral("\n[内容过长，此处仅显示前段；完整内容请查看原始请求。]") : QString());
+    };
     if (captured) {
-        messageContent = QStringLiteral("【本次问题 · 原始用户任务】\n") + snapshot.value("turnPrompt").toString()
-                         + (snapshot.value("turnPromptTruncated").toBool()
-                                ? QStringLiteral("\n[内容过长，此处仅显示前段；完整内容请查看原始请求。]") : QString())
-                         + QStringLiteral("\n\n【") + latestInputHeading(snapshot.value("latestInputRole").toString())
-                         + QStringLiteral("】\n") + snapshot.value("latestInput").toString()
-                         + (snapshot.value("latestInputTruncated").toBool()
-                                ? QStringLiteral("\n[内容过长，此处仅显示前段；完整内容请查看原始请求。]") : QString())
-                         + QStringLiteral("\n\n完整的消息数组和参数请查看「原始请求」页。");
-    } else messageContent = unavailable;
-    addPage(QStringLiteral("请求消息"), QStringLiteral("modelCallMessages"), messageContent);
+        addPage("请求消息", "modelCallMessages",
+                {{"本次问题 · 原始用户任务", messageText("turnPrompt")},
+                 {latestInputHeading(snapshot.value("latestInputRole").toString()), messageText("latestInput")},
+                 {{}, "完整的消息数组和参数请查看「原始请求」页。", Style::Note}});
+    } else {
+        addPage("请求消息", "modelCallMessages", {{{}, unavailable}}, Kind::Unavailable);
+    }
     const QString answer = item.value("text").toString(itemTexts_.value(itemId));
-    QString responseContent = QStringLiteral("【模型返回】\n")
-                              + (answer.isEmpty() ? QStringLiteral("无文本回答或仍在等待流式输出。") : answer)
-                              + QStringLiteral("\n\n【工具调用】\n") + readableToolCalls(item.value("toolCalls").toArray());
-    if (!item.value("error").toString().isEmpty())
-        responseContent += QStringLiteral("\n\n【错误】\n") + item.value("error").toString();
-    addPage(QStringLiteral("模型返回"), QStringLiteral("modelCallResponse"), responseContent);
-    auto *rawEditor = addPage(QStringLiteral("原始请求"), QStringLiteral("modelCallRequestBody"),
-                              captured ? snapshot.value("requestBodyText").toString() : unavailable);
-    QFont requestFont(QStringLiteral("Cascadia Code"));
-    requestFont.setStyleHint(QFont::Monospace);
-    requestFont.setPointSize(10);
-    rawEditor->setFont(requestFont);
-    rawEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    rawEditor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    const auto tools = item.value("toolCalls").toArray();
+    QList<Section> response{
+        {"模型返回", answer.isEmpty() ? QStringLiteral("无文本回答或仍在等待流式输出。") : answer},
+        {"工具调用", readableToolCalls(tools), tools.isEmpty() ? Style::Note : Style::Literal}};
+    const auto error = item.value("error").toString();
+    if (!error.isEmpty()) response.append({"错误", error, Style::Literal});
+    addPage("模型返回", "modelCallResponse", std::move(response));
+    auto *requestPage = addPage("原始请求", "modelCallRequestBody",
+                                {{{}, captured ? snapshot.value("requestBodyText").toString() : unavailable}},
+                                captured ? Kind::Request : Kind::Unavailable);
     auto *footer = new QHBoxLayout;
     auto *pageStatus = new QLabel(dialog);
+    pageStatus->setObjectName("modelCallPageStatus");
+    pageStatus->setWordWrap(true);
     footer->addWidget(pageStatus, 1);
     auto *loadMore = new QPushButton(QStringLiteral("加载更多"), dialog);
     loadMore->setObjectName("modelCallLoadMoreButton");
     footer->addWidget(loadMore);
-    auto *beautify = new QPushButton(QStringLiteral("美化 JSON"), dialog);
+    auto *beautify = new QPushButton(QStringLiteral("美化"), dialog);
     beautify->setObjectName("modelCallBeautifyButton");
     footer->addWidget(beautify);
     auto *showRaw = new QPushButton(QStringLiteral("查看原文"), dialog);
@@ -1232,107 +1227,83 @@ void WorkflowEditor::showModelCallDialog() {
     auto *close = new QPushButton(QStringLiteral("关闭"), dialog);
     footer->addWidget(close);
     layout->addLayout(footer);
-    struct PageState {
-        qint64 next = 0;
-        qint64 total = 0;
-        bool more = false;
-        bool pretty = false;
-        QString raw;
+    struct Pagination {
+        qint64 next, total;
+        bool more;
     };
-    auto pageState = std::make_shared<PageState>();
-    pageState->next = snapshot.value("bodyNextOffset").toInteger();
-    pageState->total = snapshot.value("requestBodyChars").toInteger();
-    pageState->more = snapshot.value("hasMore").toBool();
-    pageState->raw = captured ? snapshot.value("requestBodyText").toString() : QString();
+    auto paging = std::make_shared<Pagination>(Pagination{snapshot.value("bodyNextOffset").toInteger(),
+        snapshot.value("requestBodyChars").toInteger(), snapshot.value("hasMore").toBool()});
     constexpr qsizetype maxPrettyChars = 2'000'000;
-    const auto updatePageStatus = [pageState, pageStatus, loadMore, beautify, showRaw, copyRaw,
-                                   captured, maxPrettyChars]() {
-        loadMore->setVisible(captured && pageState->more);
-        beautify->setVisible(captured);
-        showRaw->setVisible(captured);
-        copyRaw->setVisible(captured);
-        beautify->setEnabled(captured && !pageState->more && !pageState->pretty
-                            && pageState->raw.size() <= maxPrettyChars);
-        beautify->setToolTip(pageState->more ? QStringLiteral("请先加载完整请求")
-                                : pageState->raw.size() > maxPrettyChars
-                                      ? QStringLiteral("请求超过 200 万字，暂不在界面中美化；可复制原始请求到编辑器查看。")
-                                      : QStringLiteral("将完整 JSON 按层级缩进，并自动换行长文本。"));
-        showRaw->setEnabled(captured && pageState->pretty);
-        copyRaw->setEnabled(captured && !pageState->more);
-        copyRaw->setToolTip(pageState->more ? QStringLiteral("加载完整请求后可复制原文") : QString());
-        pageStatus->setText(!captured ? QStringLiteral("此旧记录没有请求快照")
-                            : QStringLiteral("原始请求已加载 %1 / %2 字%3")
-                                  .arg(pageState->next).arg(pageState->total)
-                                  .arg(pageState->more ? QStringLiteral("，仍有后续内容")
-                                       : pageState->pretty ? QStringLiteral(" · 已美化显示") : QStringLiteral(" · 原文显示")));
+    const auto updatePageStatus = [=]() {
+        auto *page = currentPage();
+        const bool request = page == requestPage;
+        const bool incomplete = request && paging->more;
+        const bool tooLarge = page->original().size() > maxPrettyChars;
+        loadMore->setVisible(request && captured && paging->more);
+        copyRaw->setVisible(request && captured);
+        copyRaw->setEnabled(request && captured && !incomplete);
+        copyRaw->setToolTip(incomplete ? "加载完整请求后可复制原文" : "复制未经格式化的完整请求");
+        beautify->setEnabled(page->available() && !page->formatted() && !incomplete && !tooLarge);
+        beautify->setToolTip(incomplete ? "请先加载完整请求" : tooLarge ? "内容超过 200 万字，暂不在界面中美化。"
+                            : request ? "将完整 JSON 按层级缩进" : "按当前页内容渲染 Markdown 或缩进 JSON");
+        showRaw->setEnabled(page->formatted());
+        const auto name = tabs->tabText(tabs->currentIndex());
+        const auto info = request && captured
+            ? QStringLiteral("原始请求已加载 %1 / %2 字").arg(paging->next).arg(paging->total) : name;
+        const auto state = incomplete ? QStringLiteral("仍有后续内容")
+                         : !page->available() ? QStringLiteral("无可用快照")
+                         : tooLarge ? QStringLiteral("超过 200 万字，仅显示原文")
+                         : page->formatted() ? page->formatName() + " 已美化" : QStringLiteral("原文");
+        pageStatus->setText(info + "  ·  " + state);
     };
-    const auto showPrettyJson = [pageState, rawEditor, updatePageStatus, maxPrettyChars]() -> bool {
-        if (pageState->more || pageState->raw.size() > maxPrettyChars) return false;
-        QJsonParseError parseError;
-        const QJsonDocument parsed = QJsonDocument::fromJson(pageState->raw.toUtf8(), &parseError);
-        if (parsed.isNull()) return false;
-        rawEditor->setPlainText(QString::fromUtf8(parsed.toJson(QJsonDocument::Indented)));
-        pageState->pretty = true;
+    // Retain automatic indentation for small complete requests, independently
+    // of the selected tab. Never parse or copy a partial body as a full request.
+    const auto refreshRequest = [=]() {
+        if (captured && !paging->more && requestPage->original().size() <= 300000)
+            requestPage->beautify();
         updatePageStatus();
-        return true;
     };
-    updatePageStatus();
-    // Common requests are already complete in the first page. Show those in
-    // readable form immediately; retain the byte-for-byte original separately.
-    if (captured && !pageState->more && pageState->raw.size() <= 300000)
-        showPrettyJson();
+    refreshRequest();
+    connect(tabs, &QTabWidget::currentChanged, dialog, updatePageStatus);
     connect(loadMore, &QPushButton::clicked, dialog,
-            [this, dialog, itemId, pageState, rawEditor, updatePageStatus, showPrettyJson, loadMore]() {
+            [this, dialog, itemId, paging, requestPage, refreshRequest, loadMore]() {
         loadMore->setEnabled(false);
         const QJsonObject reply = backend_.call("modelCallDetail",
                                                  {{"itemId", itemId},
-                                                  {"bodyOffset", static_cast<double>(pageState->next)},
+                                                  {"bodyOffset", static_cast<double>(paging->next)},
                                                   {"bodyLimit", 200000}});
+        loadMore->setEnabled(true);
         if (!reply.value("ok").toBool()) {
             QMessageBox::warning(dialog, QStringLiteral("加载请求失败"), reply.value("error").toString());
-            loadMore->setEnabled(true);
             return;
         }
         const QJsonObject page = reply.value("result").toObject();
         const qint64 offset = page.value("bodyOffset").toInteger();
         const qint64 next = page.value("bodyNextOffset").toInteger();
-        if (page.isEmpty() || offset != pageState->next || next <= offset) {
-            QMessageBox::warning(dialog, QStringLiteral("加载请求失败"), QStringLiteral("请求分页不连续，已停止加载。"));
-            pageState->more = false;
-            updatePageStatus();
+        if (page.isEmpty() || offset != paging->next || next <= offset) {
+            QMessageBox::warning(dialog, QStringLiteral("加载请求失败"), QStringLiteral("请求分页不连续，请重试。"));
             return;
         }
-        const QString chunk = page.value("requestBodyText").toString();
-        pageState->raw += chunk;
-        const int previousScroll = rawEditor->verticalScrollBar()->value();
-        QTextCursor cursor = rawEditor->textCursor();
-        cursor.movePosition(QTextCursor::End);
-        cursor.insertText(chunk);
-        rawEditor->verticalScrollBar()->setValue(previousScroll);
-        pageState->pretty = false;
-        pageState->next = next;
-        pageState->total = page.value("requestBodyChars").toInteger(pageState->total);
-        pageState->more = page.value("hasMore").toBool();
-        updatePageStatus();
-        if (!pageState->more && pageState->raw.size() <= 300000) showPrettyJson();
-        loadMore->setEnabled(true);
+        requestPage->appendRequest(page.value("requestBodyText").toString());
+        paging->next = next;
+        paging->total = page.value("requestBodyChars").toInteger(paging->total);
+        paging->more = page.value("hasMore").toBool();
+        refreshRequest();
     });
-    connect(beautify, &QPushButton::clicked, dialog, [dialog, showPrettyJson]() {
-        if (!showPrettyJson())
-            QMessageBox::information(dialog, QStringLiteral("无法美化请求"),
-                                     QStringLiteral("请先加载完整且有效的 JSON 请求；超过 200 万字的请求请复制原文到编辑器查看。"));
-    });
-    connect(showRaw, &QPushButton::clicked, dialog, [pageState, rawEditor, updatePageStatus]() {
-        rawEditor->setPlainText(pageState->raw);
-        pageState->pretty = false;
+    connect(beautify, &QPushButton::clicked, dialog, [dialog, currentPage, updatePageStatus]() {
+        if (!currentPage()->beautify())
+            QMessageBox::information(dialog, "无法美化", "原始请求不是有效的 JSON，已保留原文。");
         updatePageStatus();
     });
-    connect(copyRaw, &QPushButton::clicked, dialog, [pageState]() {
-        QGuiApplication::clipboard()->setText(pageState->raw);
+    connect(showRaw, &QPushButton::clicked, dialog, [currentPage, updatePageStatus]() {
+        currentPage()->showOriginal();
+        updatePageStatus();
     });
-    connect(copy, &QPushButton::clicked, dialog, [tabs, pageEdits]() {
-        if (auto *editor = pageEdits.value(tabs->currentWidget(), nullptr))
-            QGuiApplication::clipboard()->setText(editor->toPlainText());
+    connect(copyRaw, &QPushButton::clicked, dialog, [requestPage]() {
+        QGuiApplication::clipboard()->setText(requestPage->original());
+    });
+    connect(copy, &QPushButton::clicked, dialog, [currentPage]() {
+        QGuiApplication::clipboard()->setText(currentPage()->displayedText());
     });
     connect(close, &QPushButton::clicked, dialog, &QDialog::close);
     dialog->show();

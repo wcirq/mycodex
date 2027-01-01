@@ -1,5 +1,6 @@
 #include "../apps/desktop/backend_client.hpp"
 #include "../apps/desktop/mainwindow.hpp"
+#include "../apps/desktop/model_call_page.hpp"
 #include "../apps/desktop/workflow_editor.hpp"
 #include "../apps/desktop/workflow_designer.hpp"
 #include <QMessageBox>
@@ -42,6 +43,7 @@
 #include <QTableWidget>
 #include <QThread>
 #include <QTextBrowser>
+#include <QTextCursor>
 #include <QTreeWidget>
 #include <QUrl>
 
@@ -236,6 +238,15 @@ int main(int argc, char **argv) {
     mark("application");
     QApplication::setOrganizationName("Workbench Test");
     QApplication::setApplicationName("Workflow Desktop Test");
+    {
+        const auto fenced = QStringLiteral("```json\r\n[{\"result\":\"资料\"}]\r\n```");
+        ModelCallPage page("fencedAnswer", {{{}, fenced}}, ModelCallPage::Kind::Document, nullptr);
+        check(page.beautify() && page.formatName() == "JSON"
+                  && page.displayedText().contains("\n    ") && page.displayedText().contains("\"result\": \"资料\""),
+              "a JSON array in a Markdown fence is indented");
+        page.showOriginal();
+        check(page.displayedText() == fenced, "fenced original preserves line endings and delimiters");
+    }
     const auto capture=[&](QWidget *view,const QString &name) {
         const auto dir=qEnvironmentVariable("WORKBENCH_CHAT_SCREENSHOTS");
         if (!dir.isEmpty()) {
@@ -295,7 +306,7 @@ int main(int argc, char **argv) {
             const QByteArray answer = budgetCase ? "budget loop response"
                                       : progressCase ? "background progress response"
                                       : approvalScopeCase ? "scope approval response"
-                                      : requests == 1 ? "checking workspace"
+                                      : requests == 1 ? R"({"status":"checking workspace"})"
                                       : requests == 2 ? "exploration complete"
                                       : requests == 4 ? "requesting command"
                                       : "delivery complete";
@@ -365,7 +376,7 @@ int main(int argc, char **argv) {
     const QJsonObject created = backend.call("addProject", {{"path", projectPath}, {"name", "mycodex"}});
     check(created.value("ok").toBool() && !created.value("result").toString().isEmpty(), "create UI project");
     const QString projectId = created.value("result").toString();
-    const QString systemSentinel = QStringLiteral("MODEL_CALL_SYSTEM_SENTINEL: use the project rules for this task.");
+    const QString systemSentinel = QStringLiteral("## 项目检查约定\n\nMODEL_CALL_SYSTEM_SENTINEL: use the project rules for this task.");
     check(backend.call("setPrompt", {{"scope", "project"}, {"projectId", projectId},
                                      {"text", systemSentinel}}).value("ok").toBool(),
           "save identifiable system context for model detail verification");
@@ -738,6 +749,56 @@ int main(int argc, char **argv) {
                       && answerPage->toPlainText().contains("checking workspace")
                       && QJsonDocument::fromJson(requestPage->toPlainText().toUtf8()).object() == submittedRequests.at(0),
                   "full call pages show the actual prompt, question, response and sent request");
+            const auto selectCallTab = [&](const QString &title) {
+                for (int i = 0; i < callTabs->count(); ++i) {
+                    if (callTabs->tabText(i) != title) continue;
+                    callTabs->setCurrentIndex(i);
+                    app.processEvents();
+                    return;
+                }
+                check(false, "model call tab exists");
+            };
+            const auto previewPage = [&](QPlainTextEdit *original) {
+                check(original->isVisible() && beautify->isEnabled() && !showRaw->isEnabled(),
+                      "each text page starts in its own original view");
+                beautify->click();
+                app.processEvents();
+                auto *preview = fullCallDialog->findChild<QTextBrowser *>(original->objectName() + "Preview");
+                check(preview && preview->isVisible() && !original->isVisible() && showRaw->isEnabled(),
+                      "beautify previews the active page and offers the original");
+                return preview;
+            };
+            check(beautify->text() == QStringLiteral("美化"), "format-neutral beautify action");
+            auto *systemPreview = previewPage(systemPage);
+            const auto heading = systemPreview->document()->find(QStringLiteral("项目检查约定"));
+            check(!heading.isNull() && heading.blockFormat().headingLevel() == 2
+                      && !systemPreview->toPlainText().contains(QStringLiteral("## 项目检查约定")),
+                  "system instructions render Markdown headings");
+            capture(fullCallDialog, "call-markdown");
+            selectCallTab(QStringLiteral("请求消息"));
+            auto *questionPreview = previewPage(questionPage);
+            check(questionPreview->toPlainText().contains(modelSnapshot.value("turnPrompt").toString()),
+                  "message preview retains the original question");
+            selectCallTab(QStringLiteral("模型返回"));
+            auto *answerPreview = previewPage(answerPage);
+            const auto rendered = answerPreview->toPlainText();
+            check(rendered.contains("\n  ") && rendered.contains("\"status\": \"checking workspace\"")
+                      && rendered.contains("list_files"),
+                  "JSON answer is indented independently of its label and tool calls");
+            capture(fullCallDialog, "call-answer");
+            auto *copyCurrent = fullCallDialog->findChild<QPushButton *>("modelCallCopyButton");
+            check(copyCurrent && !copyRaw->isVisible(), "raw request controls only appear on the request tab");
+            copyCurrent->click();
+            check(QGuiApplication::clipboard()->text() == rendered, "copy current page copies the active preview");
+            selectCallTab(QStringLiteral("系统提示词"));
+            check(systemPreview->isVisible() && showRaw->isEnabled(), "switching back retains the Markdown preview");
+            showRaw->click();
+            check(systemPage->isVisible() && systemPage->toPlainText() == modelSnapshot.value("systemPrompt").toString()
+                      && beautify->isEnabled(), "show original restores the recorded system prompt");
+            selectCallTab(QStringLiteral("模型返回"));
+            check(answerPreview->isVisible() && showRaw->isEnabled(),
+                  "restoring the system prompt leaves the response preview untouched");
+            selectCallTab(QStringLiteral("原始请求"));
             check(requestPage->toPlainText().contains('\n')
                       && requestPage->lineWrapMode() == QPlainTextEdit::WidgetWidth
                       && showRaw->isEnabled(),
@@ -750,6 +811,7 @@ int main(int argc, char **argv) {
             check(QJsonDocument::fromJson(requestPage->toPlainText().toUtf8()).object() == submittedRequests.at(0)
                       && requestPage->toPlainText().contains('\n'),
                   "beautify button restores indented valid JSON");
+            capture(fullCallDialog, "call-json");
             copyRaw->click();
             check(QGuiApplication::clipboard()->text() == modelSnapshot.value("requestBodyText").toString(),
                   "copy raw request keeps the original payload while pretty view is visible");

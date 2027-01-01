@@ -22,7 +22,8 @@ struct ChatRow {
 // across messages. Only the changed suffix is laid out during streaming.
 class ConversationView final : public QTextBrowser {
 public:
-    explicit ConversationView(QWidget *parent);
+    enum class Mode { Chat, Preview };
+    explicit ConversationView(QWidget *parent, Mode mode = Mode::Chat);
     void present(const QString &key, QVector<ChatRow> rows, bool preserve);
 protected:
     QVariant loadResource(int, const QUrl &) override { return {}; }
@@ -41,6 +42,7 @@ private:
     void refreshBubbleWidths();
 
     QVector<ChatRow> rows_;
+    const Mode mode_;
     QVector<int> starts_;
     QString key_;
     bool dark_=false;
